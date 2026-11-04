@@ -22,7 +22,8 @@ data:
   img_size: 224               # images are resized to img_size x img_size
   normalization: "imagenet"   # imagenet: ImageNet statistics for every backbone
                               # backbone: the backbone's own pretraining statistics (differs only for siglip2)
-                              # dataset_minmax: dataset_stats, then a per-image min-max rescaling to [0, 1]
+                              # dataset_minmax: dataset_stats, then a per-image min-max rescaling to [0, 1];
+                              #   only for models trained on such inputs, not for training
   dataset_stats: "cub2011"    # dataset_minmax only: imagenet | cub2011 | traveling_birds | stanford_cars | fgvc_aircraft
   cache_dir: "~/.cache/protoqpm/features"   # frozen backbone tokens are cached here (fp16)
   num_workers: 4
@@ -70,6 +71,7 @@ dense:                        # stage 1: dense training, the BLDD layer is still
   start_lr: 0.001
   weight_decay: 0.0007
   dropout: 0.2                # dropout on the prototype-score vector before the dense decision layer
+                              # (dense stage only: fine-tuning uses no dropout)
 
 qpm:                          # stage 2: [BLDD layer] quadratic-program selection and assignment (Gurobi)
   n_prototypes_selected: 200  # N*_prot: prototypes the QP keeps

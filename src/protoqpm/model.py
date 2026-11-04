@@ -208,9 +208,10 @@ class ProtoQPM(nn.Module):
 
     # -- forward ------------------------------------------------------------
     def embed(self, tokens: torch.Tensor) -> torch.Tensor:
-        """Patch embeddings ``(B, N, E)``; the global token goes through the adapter
-        (and its BatchNorm statistics) but is not used afterwards."""
-        return self.mlp(tokens)[:, :-1]
+        """Patch embeddings ``(B, N, E)``. Only the N patch tokens are used: the global
+        token (last position) is dropped before the adapter, so it does not enter
+        its BatchNorm statistics either."""
+        return self.mlp(tokens[:, :-1])
 
     def raw_similarity(self, embeddings: torch.Tensor, prototypes: torch.Tensor | None = None) -> torch.Tensor:
         """Similarity of every patch embedding to every prototype, ``(..., P)``, before ReLU/focus."""

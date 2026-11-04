@@ -82,9 +82,9 @@ interrupted run resumes where it stopped:
 
 | Stage | What happens | Trains | Output |
 | --- | --- | --- | --- |
-| 1. `dense` | The BLDD layer is still an unrestricted linear layer over all N<sub>prot</sub> prototype scores; cross-entropy only. | adapter, prototypes, classifier | `Trained_DenseModel.pth` |
-| 2. `qpm` | Scores all prototypes on the training set, builds the prototype–class correlation matrix **A** and the prototype–prototype similarity matrix **R**, and solves the quadratic program with Gurobi: select N\*<sub>prot</sub> prototypes and assign N<sup>c</sup><sub>prot</sub> of them to every class, trading off class–prototype correlation against similarity between the selected prototypes. The locality term of the original QPM is not used. | – | `ft/qpm_constants_saved/{sel,weight,qpm_stats,A,R}.pt` |
-| 3. `finetune` | The BLDD layer is now fixed: binary weights over prototype scores standardised with frozen training-set statistics. The adapter and prototypes are fine-tuned with L = L<sub>CE</sub> + λ<sub>PG</sub> L<sub>PG</sub> + λ<sub>CoFS</sub> L<sub>CoFS</sub>. The **prototype grounding** loss L<sub>PG</sub> pulls the ⌈κ N\*<sub>prot</sub>⌉ hardest-to-ground selected prototypes towards their most similar patch (soft maximum with temperature τ). **CoFS** (Conservation of Feature Similarity) keeps the adapter's patch-to-patch similarity structure close to the backbone's, S(ℱ) ≈ S(𝒵). | adapter, prototypes | `ft/qpm_<N*>_<Nc>_FinetunedModel.pth` |
+| 1. `dense` | The BLDD layer is still an unrestricted linear layer over all N<sub>prot</sub> prototype scores; cross-entropy only. Dropout (`dense.dropout`, 0.2) acts on the prototype-score vector before this layer. | adapter, prototypes, classifier | `Trained_DenseModel.pth` |
+| 2. `qpm` | Scores all prototypes on the training set, builds the prototype–class correlation matrix **A** and the prototype–prototype similarity matrix **R**, and solves the quadratic program with Gurobi: select N\*<sub>prot</sub> prototypes and assign N<sup>c</sup><sub>prot</sub> of them to every class, trading off class–prototype correlation against similarity between the selected prototypes. | – | `ft/qpm_constants_saved/{sel,weight,qpm_stats,A,R}.pt` |
+| 3. `finetune` | The BLDD layer is now fixed: binary weights over prototype scores standardised with frozen training-set statistics, with no dropout. The adapter and prototypes are fine-tuned with L = L<sub>CE</sub> + λ<sub>PG</sub> L<sub>PG</sub> + λ<sub>CoFS</sub> L<sub>CoFS</sub>. The **prototype grounding** loss L<sub>PG</sub> pulls the ⌈κ N\*<sub>prot</sub>⌉ hardest-to-ground selected prototypes towards their most similar patch (soft maximum with temperature τ). **CoFS** (Conservation of Feature Similarity) keeps the adapter's patch-to-patch similarity structure close to the backbone's, S(ℱ) ≈ S(𝒵). | adapter, prototypes | `ft/qpm_<N*>_<Nc>_FinetunedModel.pth` |
 | 4. `projection` | Every prototype is replaced by its most similar patch over the whole training set, so each prototype *is* an actual image region. | – | `ft/projection/models/qpm_…_FinetunedModel_knn.pth`, `ft/projection/prototype_info.json` |
 
 <p align="center">
@@ -263,10 +263,10 @@ file path or URL.
 
 **Notes per family.**
 
-- The prototypes only use the patch tokens. Each token tensor also carries one
-  global token (the CLS token, or the patch mean for CLS-less encoders like
-  I-JEPA and SigLIP 2). It passes through the adapter, so it contributes to the
-  adapter's BatchNorm statistics during training, and is then dropped.
+- ProtoQPM reads only the patch tokens. The feature cache also stores one
+  global token per image (the CLS token, or the patch mean for CLS-less
+  encoders like I-JEPA and SigLIP 2), but it is dropped before the adapter, so
+  it affects neither the prototypes nor the adapter's BatchNorm statistics.
 - `ijepa/h16_in1k` was trained at 448 px. At other sizes its fixed sin-cos
   positional embedding is rebuilt for the new grid. Set `data.img_size: 448`
   to use it at its native resolution.
@@ -275,6 +275,9 @@ file path or URL.
   differs, mean = std = 0.5); or `dataset_minmax`, which normalises with the
   per-dataset statistics in `data.dataset_stats` (e.g. `cub2011`) and then
   rescales every image to [0, 1] with its own minimum and maximum.
+  `dataset_minmax` is not what the backbones were pretrained on. It exists only
+  to evaluate models that were trained on such inputs; use the `imagenet`
+  default for training.
 - Images must be square and `img_size` divisible by the patch size: 224 works
   for patch 14, 16 and 8.
 
@@ -404,7 +407,7 @@ run documents itself.
 | | `init_method` | `"max"` | `smooth_max` start: `max`, `avg`, `close_to_avg`, `soft_max`, `very_soft` |
 | `dense` | `epochs`, `batch_size` | `15`, `32` | |
 | | `start_lr`, `weight_decay` | `1e-3`, `7e-4` | |
-| | `dropout` | `0.2` | Dropout on the prototype-score vector before the dense decision layer |
+| | `dropout` | `0.2` | Dropout on the prototype-score vector before the dense decision layer (dense stage only; fine-tuning uses none) |
 | `qpm` | `n_prototypes_selected` | `200` | N\*<sub>prot</sub>: prototypes selected by the quadratic program |
 | | `n_prototypes_per_class` | `6` | N<sup>c</sup><sub>prot</sub>: prototypes assigned to every class |
 | | `standardise` | `true` | Standardise the prototype scores with frozen training-set statistics |
@@ -481,7 +484,8 @@ for e in pred.evidence:                                  # prototypes of the pre
 
 # the bare head, on token tensors you computed yourself
 model, ckpt = protoqpm.load_checkpoint(final)
-out = model(tokens)            # tokens: (B, N + 1, D), e.g. (B, 257, 768) = 256 patch tokens + CLS for DINOv2 ViT-B/14
+out = model(tokens)            # tokens: (B, N + 1, D), e.g. (B, 257, 768) = 256 patch tokens + CLS for DINOv2 ViT-B/14;
+                               # the last (global) token is ignored
 out.logits, out.scores, out.maps, out.embeddings
 ```
 

@@ -74,11 +74,35 @@ def test_default_head_matches_reference():
     """Default options = the original ProtoQPM head (cosine, ReLU, above-mean mask, max)."""
     model = ProtoQPM(num_classes=3, in_dim=8, hidden_size=12, n_features=6, n_prototypes=5).eval()
     tokens = torch.randn(2, 5, 8)
-    emb = model.mlp(tokens)[:, :-1]
+    emb = model.mlp(tokens[:, :-1])
     sim = torch.einsum("bne,pe->bpn", torch.nn.functional.normalize(emb, dim=-1),
                        torch.nn.functional.normalize(model.prototypes, dim=-1)).relu()
     ref = (sim * (sim > sim.mean(-1, keepdim=True))).max(-1).values
     assert torch.allclose(model(tokens).scores, ref, atol=1e-6)
+
+
+def test_global_token_is_ignored():
+    """Changing the global token changes nothing, in training (BatchNorm) or evaluation."""
+    model = ProtoQPM(num_classes=3, in_dim=8, hidden_size=12, n_features=6, n_prototypes=5)
+    tokens = torch.randn(4, 5, 8)
+    other = tokens.clone()
+    other[:, -1] = torch.randn(4, 8) * 100
+    for train in (True, False):
+        model.train(train)
+        torch.manual_seed(0)
+        a = model(tokens).logits
+        torch.manual_seed(0)
+        b = model(other).logits
+        assert torch.allclose(a, b)
+    bn = model.mlp[1].bn
+    model.train()
+    before = bn.running_mean.clone()
+    model(tokens)
+    model2 = ProtoQPM(num_classes=3, in_dim=8, hidden_size=12, n_features=6, n_prototypes=5)
+    model2.load_state_dict({**model.state_dict(), "mlp.1.bn.running_mean": before,
+                            "mlp.1.bn.num_batches_tracked": model2.mlp[1].bn.num_batches_tracked})
+    model2.train()(other)
+    assert torch.allclose(model2.mlp[1].bn.running_mean, bn.running_mean)
 
 
 def test_losses():

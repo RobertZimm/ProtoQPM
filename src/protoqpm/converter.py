@@ -164,11 +164,13 @@ def legacy_to_config(rcfg: dict, overrides: list[str] | None = None) -> Config:
     }
     if layout == "cub":
         raw["data"]["crop_to_bbox"] = bool(data.get("crop", True))
-    # the legacy features were extracted from images normalised with per-dataset
-    # statistics and then min-max rescaled to [0, 1]
-    stats = _LEGACY_STATS.get(dataset)
-    raw["data"]["normalization"] = "dataset_minmax"
-    raw["data"]["dataset_stats"] = stats or "imagenet"
+    # data.input_norm: "imagenet" = ImageNet statistics only; anything else (the
+    # default "legacy_minmax") = per-dataset statistics, then a per-image min-max
+    if data.get("input_norm") == "imagenet":
+        raw["data"]["normalization"] = "imagenet"
+    else:
+        raw["data"]["normalization"] = "dataset_minmax"
+        raw["data"]["dataset_stats"] = _LEGACY_STATS.get(dataset) or "imagenet"
     if isinstance(rcfg.get("seed"), int):
         raw["experiment"]["seed"] = rcfg["seed"]
     for key, (section, new) in _FINETUNE_KEYS.items():

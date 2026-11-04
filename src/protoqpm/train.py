@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import logging
 import random
 import time
@@ -221,16 +222,16 @@ def stage_qpm(cfg: Config, model: ProtoQPM, train: TokenDataset, device: torch.d
         mean, std = torch.zeros(scores.shape[1]), torch.ones(scores.shape[1])
     a, r = qpm.qpm_constants(scores, labels, len(train.class_names))
     paths["qpm_dir"].mkdir(parents=True, exist_ok=True)
-    torch.save(torch.as_tensor(a), paths["qpm_dir"] / "A.pt")
-    torch.save(torch.as_tensor(r), paths["qpm_dir"] / "R.pt")
-    torch.save({"mean": mean, "std": std}, paths["qpm_dir"] / "qpm_stats.pt")
+    _atomic_save(torch.as_tensor(a), paths["qpm_dir"] / "A.pt")
+    _atomic_save(torch.as_tensor(r), paths["qpm_dir"] / "R.pt")
+    _atomic_save({"mean": mean, "std": std}, paths["qpm_dir"] / "qpm_stats.pt")
     selection, weight, info = qpm.solve(
         a, r, q.n_prototypes_selected, q.n_prototypes_per_class, mip_gap=q.mip_gap, time_limit=q.time_limit,
         threads=q.gurobi_threads, log_file=paths["gurobi_log"])
     selection = torch.as_tensor(selection)
-    torch.save(selection, paths["qpm_dir"] / "sel.pt")
-    torch.save(weight.float(), paths["qpm"])
+    _atomic_save(selection, paths["qpm_dir"] / "sel.pt")
     paths["qpm_sol"].write_text(json.dumps(info, indent=2))
+    _atomic_save(weight.float(), paths["qpm"])  # written last: marks the stage as done
     return info
 
 
@@ -309,10 +310,18 @@ def stage_projection(cfg: Config, model: ProtoQPM, train: TokenDataset, device: 
 # Checkpoints
 # ---------------------------------------------------------------------------
 
+def _atomic_save(obj, path: Path) -> None:
+    """torch.save to a temporary file, then rename: a job killed mid-write never
+    leaves a truncated file that a resumed run would treat as finished."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
 def save_checkpoint(path: Path, model: ProtoQPM, cfg: Config, train: TokenDataset, **extra) -> None:
     """Self-contained checkpoint: config, class names and weights, usable without the run directory."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({
+    _atomic_save({
         "format": "protoqpm-1",
         "config": cfg.to_dict(),
         "class_names": train.class_names,

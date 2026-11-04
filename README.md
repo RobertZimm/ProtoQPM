@@ -230,6 +230,7 @@ backbone:
 | `arch` | `model_type` | dim | patch | global token | weights |
 | --- | --- | --- | --- | --- | --- |
 | `dinov2` | `small`, `small_reg`, `base`, `base_reg`, `large`, `large_reg`, `giant`, `giant_reg` | 384–1536 | 14 | CLS | automatic ([DINOv2](https://github.com/facebookresearch/dinov2)) |
+| `dinov2` | `dinotxt_large` (vision side of DINOv2 DINOTxt: patch tokens of its ViT-L/14 reg4 backbone, i.e. the `large_reg` weights) | 1024 | 14 | CLS | automatic (the `large_reg` weights) |
 | `dinov3` | `small`, `small_plus`, `base`, `large`, `huge_plus`, `7b` | 384–4096 | 16 | CLS | **manual**, gated ([request access](https://ai.meta.com/resources/models-and-libraries/dinov3-downloads/)) |
 | `dinov3` | `convnext_tiny`, `convnext_small`, `convnext_base`, `convnext_large` | 768–1536 | stride 32 | CLS (pooled) | **manual**, gated |
 | `dinov3` | `dinotxt_large` (vision side of DINOTxt: patch tokens of its ViT-L/16) | 1024 | 16 | CLS | **manual**, gated (needs the head *and* the `large` ViT weights) |
@@ -380,7 +381,7 @@ run documents itself.
 | `experiment` | `name` | `"protoqpm"` | Run directory `<output_dir>/<name>` |
 | | `output_dir` | `"runs"` | |
 | | `seed` | `2847391` | Seed of a single run (Python, NumPy, PyTorch) |
-| | `seeds` | the 5 paper seeds | Seeds of a multi-seed run: `[2847391, 3748291, 5647382, 6190452, 9182736]` |
+| | `seeds` | the 5 paper seeds | Seeds of a multi-seed run: `[2847391, 6190452, 3748291, 9182736, 5647382]`; fewer seeds = the first ones (the paper's ImageNet-1k runs used the first three) |
 | | `device` | `"auto"` | `auto`, `cpu`, `cuda`, `cuda:1`, … |
 | | `deterministic` | `false` | Strict cuDNN determinism (slower) |
 | `data` | `dataset` | `"cub"` | `cub` or `imagefolder` |

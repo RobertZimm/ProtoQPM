@@ -121,11 +121,15 @@ def _deep_recursion(fn, *args, nodes: int):
 
     old_limit, old_stack = sys.getrecursionlimit(), threading.stack_size()
     sys.setrecursionlimit(max(old_limit, 10_000, 20 * nodes + 1_000))
-    threading.stack_size(512 * 1024 * 1024)
     try:
+        threading.stack_size(512 * 1024 * 1024)
         worker = threading.Thread(target=target)
         worker.start()
         worker.join()
+    except (RuntimeError, ValueError, MemoryError):
+        # no room for a large thread stack (strict ulimit): main thread, raised limit only
+        result.clear()
+        target()
     finally:
         threading.stack_size(old_stack)
         sys.setrecursionlimit(old_limit)

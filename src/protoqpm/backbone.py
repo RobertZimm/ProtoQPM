@@ -11,7 +11,7 @@ A backbone is selected by ``(arch, model_type)``:
 =========  ==========================================================================
 arch       model_type
 =========  ==========================================================================
-dinov2     small, small_reg, base, base_reg, large, large_reg, giant, giant_reg
+dinov2     small, small_reg, base, base_reg, large, large_reg, giant, giant_reg, dinotxt_large
 dinov3     small, small_plus, base, large, huge_plus, 7b, convnext_tiny,
            convnext_small, convnext_base, convnext_large, dinotxt_large
 dino       small, base, small_8, base_8
@@ -108,6 +108,9 @@ _SPECS = [
     _dinov2("large_reg", "vit_large", "l", 1024, 4),
     _dinov2("giant", "vit_giant2", "g", 1536, 0),
     _dinov2("giant_reg", "vit_giant2", "g", 1536, 4),
+    # DINOTxt on DINOv2: its vision tower is the DINOv2 ViT-L/14 reg4 backbone, and the
+    # features come from that backbone (not the text-aligned head), so it loads large_reg
+    Spec("dinov2", "dinotxt_large", 1024, 14, base="large_reg"),
     _dinov3("small", "dinov3_vits16_pretrain_lvd1689m-08c60483.pth", "dinov3_vits16", 384),
     _dinov3("small_plus", "dinov3_vits16plus_pretrain_lvd1689m-4057cbaa.pth", "dinov3_vits16plus", 384),
     _dinov3("base", "dinov3_vitb16_pretrain_lvd1689m-73cec8be.pth", "dinov3_vitb16", 768),
@@ -244,6 +247,8 @@ def weights_file(spec: Spec, weights_dir: str, override: str = "", file: str | N
 def describe_weights(spec: Spec, weights_dir: str) -> str:
     if spec.arch == "siglip2":
         return f"Hugging Face {spec.hf_id} (downloaded automatically into {weights_dir}/siglip2)"
+    if spec.arch == "dinov2" and spec.base:
+        spec = get_spec("dinov2", spec.base)
     where = Path(weights_dir).expanduser() / spec.arch / spec.weights
     return f"{where} ({'auto-download' if spec.url else 'manual download'})"
 
@@ -346,6 +351,8 @@ def _build_dinov2(spec: Spec, path: Path, strict: bool = True) -> nn.Module:
 
 
 def _load_dinov2(spec, cfg):
+    if spec.base:  # dinotxt_large: the DINOv2 backbone it is built on
+        spec = get_spec("dinov2", spec.base)
     path = weights_file(spec, cfg.weights_dir, cfg.weights)
     return _ForwardFeatures(_build_dinov2(spec, path))
 

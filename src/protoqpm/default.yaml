@@ -10,7 +10,7 @@ experiment:
   name: "protoqpm"            # run directory name: <output_dir>/<name>
   output_dir: "runs"
   seed: 2847391               # seed of a single run (`protoqpm train`)
-  seeds: [2847391, 3748291, 5647382, 6190452, 9182736]   # multi-seed runs: the five seeds of the paper
+  seeds: [2847391, 6190452, 3748291, 9182736, 5647382]   # multi-seed runs: the paper's five seeds; fewer seeds = the first ones
   device: "auto"              # "auto" (cuda if available), "cuda", "cuda:1", "cpu"
   deterministic: false        # strict cuDNN determinism (slower)
 
@@ -33,7 +33,7 @@ data:
 # [Backbone] frozen feature extractor -> N patch tokens + 1 global token (CLS, or patch mean)
 backbone:
   # Available (arch: model_type), run `protoqpm backbones` for the full table:
-  #   dinov2:   small, small_reg, base, base_reg, large, large_reg, giant, giant_reg
+  #   dinov2:   small, small_reg, base, base_reg, large, large_reg, giant, giant_reg, dinotxt_large
   #   dinov3:   small, small_plus, base, large, huge_plus, 7b, convnext_tiny, convnext_small,
   #             convnext_base, convnext_large, dinotxt_large            (gated, manual download)
   #   dino:     small, base, small_8, base_8

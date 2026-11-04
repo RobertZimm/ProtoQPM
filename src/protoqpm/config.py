@@ -14,8 +14,9 @@ from typing import Any
 import yaml
 
 
-# The five seeds of the paper's multi-seed results (the first three on ImageNet-1k).
-PAPER_SEEDS = (2847391, 3748291, 5647382, 6190452, 9182736)
+# The five seeds of the paper's multi-seed results, in the order they were used:
+# runs with fewer seeds take the first ones (the three ImageNet-1k seeds are the first three).
+PAPER_SEEDS = (2847391, 6190452, 3748291, 9182736, 5647382)
 
 
 @dataclass

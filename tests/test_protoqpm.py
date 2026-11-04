@@ -37,7 +37,7 @@ def test_overrides_and_validation(tmp_path):
         load_config(None, ["model.pooling_type=median"])
     assert load_config(None, ["model.feature_maps_focus=null"]).model.feature_maps_focus == "none"
     assert from_dict(yaml.safe_load(cfg.to_yaml())) == cfg
-    assert Config().experiment.seeds == [2847391, 3748291, 5647382, 6190452, 9182736]
+    assert Config().experiment.seeds == [2847391, 6190452, 3748291, 9182736, 5647382]
     assert Config().experiment.seed == 2847391
     assert load_config(None, ["experiment.seeds=[1, 2]"]).experiment.seeds == [1, 2]
     with pytest.raises(TypeError):

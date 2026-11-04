@@ -55,5 +55,5 @@ def test_submit_without_cpu_runs_one_train_job(tmp_path, capsys):
     submit(ROOT / "configs/cub_uncropped.yaml", _launcher(tmp_path, cpu=False), dry_run=True)
     out = capsys.readouterr().out
     assert "pq_cub_uncropped_train" in out and "--stages dense,qpm,finetune,projection" in out
-    assert "SEEDS=(2847391 3748291 5647382 6190452 9182736)" in out
+    assert "SEEDS=(2847391 6190452 3748291 9182736 5647382)" in out
     assert not (tmp_path / "snap").exists()

@@ -90,6 +90,14 @@ def test_dropout_index_mapping_and_options():
     assert mapping == {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 8: 6, 9: 7, 10: 8}  # dropout at 3 and 7
 
 
+def test_input_norm_follows_the_legacy_config():
+    cfg = legacy_to_config(_legacy_cfg())
+    assert cfg.data.normalization == "dataset_minmax" and cfg.data.dataset_stats == "cub2011"
+    imagenet = _legacy_cfg()
+    imagenet["data"]["input_norm"] = "imagenet"
+    assert legacy_to_config(imagenet).data.normalization == "imagenet"
+
+
 def test_unsupported_models_are_refused():
     with pytest.raises(ValueError, match="relu_shift"):
         check_supported(_legacy_cfg(relu_shift=0.1))

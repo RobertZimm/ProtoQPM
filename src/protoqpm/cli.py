@@ -116,6 +116,9 @@ def cmd_predict(args) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    import torch.multiprocessing as mp
+    # several jobs on one node exhaust /dev/shm with the default file-descriptor strategy
+    mp.set_sharing_strategy("file_system")
     parser = argparse.ArgumentParser(prog="protoqpm", description=__doc__)
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)

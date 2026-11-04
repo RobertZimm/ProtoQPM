@@ -55,6 +55,7 @@ def test_loaders_produce_tokens(tmp_path, arch, model_type, n_patches):
 
 def test_registry_and_errors(tmp_path):
     assert ("dinov2", "base_reg") in bb.REGISTRY
+    assert bb.get_spec("dinov2", "dinotxt_large").base == "large_reg"
     assert {s.arch for s in bb.list_backbones()} == {
         "dinov2", "dinov3", "dino", "ijepa", "siglip2", "neco", "sinder", "resnet50"}
     with pytest.raises(ValueError, match="Available"):

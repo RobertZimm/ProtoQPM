@@ -1,0 +1,79 @@
+# ProtoQPM configuration: every available setting with its default value.
+#
+# Copy this file (or run `protoqpm init-config my_run.yaml`), change what you
+# need and start training with `protoqpm train my_run.yaml`. Keys you leave out
+# keep the defaults below. Any key can also be overridden on the command line:
+#   protoqpm train my_run.yaml --set finetune.epochs=5 --set experiment.seed=3
+
+experiment:
+  name: "protoqpm"            # run directory name: <output_dir>/<name>
+  output_dir: "runs"
+  seed: 42
+  device: "auto"              # "auto" (cuda if available), "cuda", "cuda:1", "cpu"
+  deterministic: false        # strict cuDNN determinism (slower)
+
+data:
+  dataset: "cub"              # "cub" (official CUB_200_2011 layout) or "imagefolder"
+  root: ""                    # cub: the CUB_200_2011 folder; imagefolder: folder holding train_dir/test_dir
+  crop_to_bbox: true          # cub only: crop every image to its ground-truth bounding box
+  train_dir: "train"          # imagefolder only: <root>/<train_dir>/<class>/<image>
+  test_dir: "test"            # imagefolder only
+  image_size: 224             # images are resized to image_size x image_size
+  normalization: "imagenet"   # "imagenet" (all backbones, as in the research code) or "backbone"
+                              # (the backbone's own pretraining statistics; differs only for siglip2)
+  cache_dir: "~/.cache/protoqpm/features"   # frozen backbone tokens are cached here (fp16)
+  num_workers: 4
+  extract_batch_size: 64      # batch size of the one-time backbone feature extraction
+
+backbone:
+  # Available (arch: model_type), run `protoqpm backbones` for the full table:
+  #   dinov2:   small, small_reg, base, base_reg, large, large_reg, giant, giant_reg
+  #   dinov3:   small, small_plus, base, large, huge_plus, 7b, convnext_tiny, convnext_small,
+  #             convnext_base, convnext_large, dinotxt_large            (gated, manual download)
+  #   dino:     small, base, small_8, base_8
+  #   ijepa:    h14_in1k, h16_in1k, g16_in22k, h14_in22k
+  #   siglip2:  base
+  #   neco:     small, small_reg, base, base_reg
+  #   sinder:   default                                                 (manual download)
+  #   resnet50: imagenet
+  arch: "dinov2"
+  model_type: "base_reg"
+  weights_dir: "~/.cache/protoqpm/weights"   # weights live in <weights_dir>/<arch>/<file>; public ones are downloaded
+  weights: ""                 # optional: explicit checkpoint path or URL instead of <weights_dir>/<arch>/<file>
+
+model:
+  hidden_size: 2048           # width of the 2-layer MLP adapter
+  embed_dim: 512              # dimension the adapter maps patches (and prototypes) to
+  n_prototypes: 512           # prototypes learned in the dense stage (QPM picks a subset)
+
+dense:                      # stage 1: dense prototype model, cross-entropy
+  epochs: 15
+  batch_size: 32
+  lr: 0.001
+  weight_decay: 0.0007
+  dropout: 0.2                # dropout in front of the dense classifier
+
+qpm:                        # stage 2: QPM prototype selection + assignment (Gurobi)
+  n_features: 200             # prototypes kept
+  n_per_class: 6              # prototypes assigned to every class
+  mip_gap: 0.005
+  time_limit: 10800.0         # seconds per Gurobi solve
+  threads: 0                  # 0 = let Gurobi decide
+
+finetune:                   # stage 3: finetune with the sparse binary head fixed
+  epochs: 15
+  batch_size: 16
+  lr: 0.005
+  weight_decay: 0.0008
+  cofs_weight: 1.0            # Conservation-of-Feature-Similarity loss
+  rpl_weight: 1.0             # Representative-Prototype loss
+  rpl_temperature: 0.3
+  rpl_worst_k_fraction: 0.1
+
+projection:                 # stage 4: replace every prototype by its nearest training patch
+  enabled: true
+  batch_size: 64
+
+eval:
+  batch_size: 64
+  every_n_epochs: 5           # test accuracy during training (the last epoch is always tested)

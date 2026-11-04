@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protoqpm"
+version = "0.1.0"
+description = "ProtoQPM: interpretable prototype-based Quadratic Programming Models on frozen vision foundation models"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Robert Zimmermann" }]
+license = "MIT"
+dependencies = [
+    "torch>=2.1",
+    "torchvision>=0.16",
+    "numpy>=1.24",
+    "pillow>=9.0",
+    "tqdm>=4.60",
+    "schedulefree>=1.2",
+    "gurobipy>=11.0",
+    "scipy>=1.10",                  # gurobipy matrix API
+    "networkx>=3.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+siglip = ["transformers>=4.49"]                       # arch = "siglip2"
+dinotxt = ["ftfy", "regex"]                                      # dinov3 / dinotxt_large
+test = ["pytest>=7"]
+all = ["protoqpm[siglip,dinotxt,test]"]
+
+[project.scripts]
+protoqpm = "protoqpm.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+protoqpm = ["default.yaml", "upstream/*/LICENSE*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

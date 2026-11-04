@@ -1,0 +1,12 @@
+# ProtoQPM on Stanford Cars (or any dataset) in ImageFolder layout:
+#   <root>/train/<class name>/<image>.jpg
+#   <root>/test/<class name>/<image>.jpg
+
+experiment:
+  name: "stanford_cars"
+
+data:
+  dataset: "imagefolder"
+  root: "/path/to/stanford_cars"
+  train_dir: "train"
+  test_dir: "test"

@@ -1,0 +1,15 @@
+# ProtoQPM on CUB-200-2011, cropped to the ground-truth bounding boxes.
+# Everything not listed here uses the defaults (see `protoqpm init-config`).
+
+experiment:
+  name: "cub"
+
+data:
+  dataset: "cub"
+  root: "/path/to/CUB_200_2011"   # folder containing images.txt, images/, ...
+  crop_to_bbox: true
+
+# Another backbone (see `protoqpm backbones`), e.g. DINOv3 ViT-B/16:
+# backbone:
+#   arch: "dinov3"
+#   model_type: "base"

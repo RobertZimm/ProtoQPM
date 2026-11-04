@@ -1,6 +1,6 @@
-"""Convert trained models of the research code (``vfm_xai``) into ProtoQPM checkpoints.
+"""Convert checkpoints in the legacy ProtoQPM format into ProtoQPM checkpoints.
 
-A research run stores bare state dicts plus side files::
+A legacy run stores bare state dicts plus side files::
 
     <log_dir>/config.yaml                                   resolved Hydra config
     <log_dir>/Trained_DenseModel.pth                        dense model
@@ -11,7 +11,7 @@ A research run stores bare state dicts plus side files::
 
 :func:`convert` takes one of the ``.pth`` files (or a run folder, then the most
 advanced model in it is used), finds ``config.yaml`` and ``qpm_constants_saved``
-in the parent folders exactly like the research loader, and writes a
+in the parent folders, and writes a
 self-contained ProtoQPM checkpoint that ``protoqpm evaluate`` / ``predict`` /
 :func:`protoqpm.load_checkpoint` accept.
 
@@ -36,8 +36,8 @@ from .config import Config, from_dict, parse_override
 
 log = logging.getLogger(__name__)
 
-# research dataset name -> (ProtoQPM data.dataset, number of classes)
-RESEARCH_DATASETS = {
+# legacy dataset name -> (ProtoQPM data.dataset, number of classes)
+LEGACY_DATASETS = {
     "CUB2011": ("cub", 200), "TravelingBirds": ("imagefolder", 200), "ImageNet": ("imagefolder", 1000),
     "StanfordCars": ("imagefolder", 196), "FGVCAircraft": ("imagefolder", 100),
     "Fitzpatrick17k": ("imagefolder", 114), "CIFAR10": ("imagefolder", 10), "CIFAR100": ("imagefolder", 100),
@@ -45,7 +45,11 @@ RESEARCH_DATASETS = {
     "StanfordDogs": ("imagefolder", 120),
 }
 
-# research config value that must hold for the model to be representable here:
+# legacy dataset name -> data.dataset_stats (datasets not listed used ImageNet statistics)
+_LEGACY_STATS = {"CUB2011": "cub2011", "TravelingBirds": "traveling_birds", "StanfordCars": "stanford_cars",
+                   "FGVCAircraft": "fgvc_aircraft"}
+
+# legacy config value that must hold for the model to be representable here:
 # (section, key): allowed values (missing keys count as the first value)
 _REQUIRED = {
     ("model", "use_prototypes"): (True,),
@@ -65,13 +69,23 @@ _MODEL_KEYS = ("n_layers", "hidden_size", "n_features", "use_batch_norm", "activ
                "proto_init_strat", "proto_similarity_method", "proto_rbf_gamma", "apply_relu",
                "feature_maps_focus", "pooling_type", "init_method")
 _DENSE_KEYS = ("epochs", "batch_size", "start_lr", "weight_decay", "dropout")
-_FINETUNE_KEYS = ("n_features", "n_per_class", "mip_gap", "time_limit", "use_normalisation", "epochs",
-                  "batch_size", "start_lr", "weight_decay", "cofs_weight", "rpl_weight", "rpl_temperature",
-                  "rpl_worst_k_fraction")
+# legacy finetune.<key> -> (ProtoQPM section, key); names follow the paper
+_FINETUNE_KEYS = {
+    "n_features": ("qpm", "n_prototypes_selected"), "n_per_class": ("qpm", "n_prototypes_per_class"),
+    "use_normalisation": ("qpm", "standardise"), "mip_gap": ("qpm", "mip_gap"),
+    "time_limit": ("qpm", "time_limit"),
+    "epochs": ("finetune", "epochs"), "batch_size": ("finetune", "batch_size"),
+    "start_lr": ("finetune", "start_lr"), "weight_decay": ("finetune", "weight_decay"),
+    "cofs_weight": ("finetune", "cofs_weight"), "cofs_pair_random_fraction": ("finetune", "cofs_pair_fraction"),
+    "rpl_weight": ("finetune", "pg_weight"), "rpl_temperature": ("finetune", "pg_temperature"),
+    "rpl_worst_k_fraction": ("finetune", "pg_worst_k_fraction"),
+}
+_FLOAT_KEYS = {"start_lr", "weight_decay", "dropout", "mip_gap", "time_limit", "cofs_weight", "cofs_pair_fraction",
+               "pg_weight", "pg_temperature", "pg_worst_k_fraction"}
 
 
 # ---------------------------------------------------------------------------
-# Locating the files of a research run
+# Locating the files of a legacy run
 # ---------------------------------------------------------------------------
 
 def _search_up(start: Path, name: str, levels: int = 6) -> Path | None:
@@ -99,19 +113,19 @@ def find_model(path: str | Path) -> Path:
         if len(hits) > 1:
             listing = "\n  ".join(str(h) for h in hits)
             raise ValueError(f"{path} holds several models matching {pattern}; pass one of them:\n  {listing}")
-    raise FileNotFoundError(f"No research model (*_knn.pth, *_FinetunedModel.pth, Trained_DenseModel.pth) under {path}")
+    raise FileNotFoundError(f"No legacy model (*_knn.pth, *_FinetunedModel.pth, Trained_DenseModel.pth) under {path}")
 
 
-def load_research_config(model_path: Path, config_path: str | Path | None = None) -> dict:
+def load_legacy_config(model_path: Path, config_path: str | Path | None = None) -> dict:
     path = Path(config_path).expanduser() if config_path else _search_up(model_path, "config.yaml")
     if path is None or not path.is_file():
-        raise FileNotFoundError(f"No config.yaml found above {model_path}; pass it with --research-config")
+        raise FileNotFoundError(f"No config.yaml found above {model_path}; pass it with --legacy-config")
     with open(path) as f:
         cfg = yaml.safe_load(f)
     model = cfg.setdefault("model", {})
-    if "use_prototypes" in cfg:  # the research loader keeps both forms in sync
+    if "use_prototypes" in cfg:  # legacy configs keep both forms in sync
         model.setdefault("use_prototypes", cfg["use_prototypes"])
-    log.info("Research config: %s", path)
+    log.info("Legacy config: %s", path)
     return cfg
 
 
@@ -130,31 +144,43 @@ def check_supported(rcfg: dict) -> None:
     if rcfg.get("sldd_mode", "qpm") != "qpm":
         problems.append(f"sldd_mode = {rcfg.get('sldd_mode')!r} (only qpm)")
     if problems:
-        raise ValueError("This research model cannot be represented by ProtoQPM:\n  " + "\n  ".join(problems))
+        raise ValueError("This legacy model cannot be represented by ProtoQPM:\n  " + "\n  ".join(problems))
 
 
-def research_to_config(rcfg: dict, overrides: list[str] | None = None) -> Config:
-    """ProtoQPM :class:`Config` with the research run's settings (+ ``section.key=value`` overrides)."""
+def legacy_to_config(rcfg: dict, overrides: list[str] | None = None) -> Config:
+    """ProtoQPM :class:`Config` with the legacy run's settings (+ ``section.key=value`` overrides)."""
     model, data = rcfg.get("model") or {}, rcfg.get("data") or {}
     dataset = rcfg.get("dataset", "CUB2011")
-    layout = RESEARCH_DATASETS.get(dataset, ("imagefolder", None))[0]
+    layout = LEGACY_DATASETS.get(dataset, ("imagefolder", None))[0]
     raw: dict[str, dict[str, Any]] = {
         "experiment": {"name": f"{dataset}_{rcfg.get('arch', 'dinov2')}_{rcfg.get('model_type', '')}".rstrip("_")},
         "data": {"dataset": layout, "img_size": int(data.get("img_size", 224))},
         "backbone": {"arch": rcfg.get("arch", "dinov2"), "model_type": rcfg.get("model_type", "base_reg")},
         "model": {k: model[k] for k in _MODEL_KEYS if k in model},
         "dense": {k: rcfg["dense"][k] for k in _DENSE_KEYS if k in (rcfg.get("dense") or {})},
-        "finetune": {k: rcfg["finetune"][k] for k in _FINETUNE_KEYS if k in (rcfg.get("finetune") or {})},
+        "qpm": {},
+        "finetune": {},
         "projection": {"use_projection": bool((rcfg.get("projection") or {}).get("use_projection", True))},
     }
     if layout == "cub":
         raw["data"]["crop_to_bbox"] = bool(data.get("crop", True))
+    # the legacy features were extracted from images normalised with per-dataset
+    # statistics and then min-max rescaled to [0, 1]
+    stats = _LEGACY_STATS.get(dataset)
+    raw["data"]["normalization"] = "dataset_minmax"
+    raw["data"]["dataset_stats"] = stats or "imagenet"
     if isinstance(rcfg.get("seed"), int):
         raw["experiment"]["seed"] = rcfg["seed"]
-    for section in ("dense", "finetune"):  # research YAML may store ints where floats are expected
-        for key in ("start_lr", "weight_decay", "dropout", "mip_gap", "time_limit", "cofs_weight", "rpl_weight",
-                    "rpl_temperature", "rpl_worst_k_fraction"):
-            if key in raw[section]:
+    for key, (section, new) in _FINETUNE_KEYS.items():
+        value = (rcfg.get("finetune") or {}).get(key)
+        if value is not None:
+            raw[section][new] = value
+    if (rcfg.get("finetune") or {}).get("cofs_pair_fraction") is not None:
+        log.warning("Legacy finetune.cofs_pair_fraction (selective CoFS pair ranking) has no ProtoQPM "
+                    "equivalent; it only affects training, the converted model is unaffected")
+    for section in ("dense", "qpm", "finetune"):  # legacy YAML may store ints where floats are expected
+        for key in list(raw[section]):
+            if key in _FLOAT_KEYS:
                 raw[section][key] = float(raw[section][key])
     if "proto_rbf_gamma" in raw["model"]:
         raw["model"]["proto_rbf_gamma"] = float(raw["model"]["proto_rbf_gamma"])
@@ -171,9 +197,9 @@ def research_to_config(rcfg: dict, overrides: list[str] | None = None) -> Config
 # ---------------------------------------------------------------------------
 
 def _mlp_index_map(rcfg: dict) -> dict[int, int]:
-    """Research ``seq`` index -> ProtoQPM ``mlp`` index.
+    """Legacy ``seq`` index -> ProtoQPM ``mlp`` index.
 
-    Research: per layer Linear, [BatchNorm], activation, [Dropout if use_dropout and not last];
+    Legacy: per layer Linear, [BatchNorm], activation, [Dropout if use_dropout and not last];
     ProtoQPM has no dropout modules inside the adapter (dropout only acts in training).
     """
     model = rcfg.get("model") or {}
@@ -191,7 +217,7 @@ def _mlp_index_map(rcfg: dict) -> dict[int, int]:
 
 
 def convert_state_dict(state: dict[str, torch.Tensor], rcfg: dict, qpm_dir: Path | None) -> tuple[dict, dict | None]:
-    """Research state dict -> (ProtoQPM state dict, sparse head or None)."""
+    """Legacy state dict -> (ProtoQPM state dict, sparse head or None)."""
     seq_map = _mlp_index_map(rcfg)
     out: dict[str, torch.Tensor] = {}
     for key, value in state.items():
@@ -248,15 +274,15 @@ def _class_names(cfg: Config, n_classes: int) -> list[str]:
     return [f"class_{i:03d}" for i in range(n_classes)]
 
 
-def convert(research_path: str | Path, out_path: str | Path, overrides: list[str] | None = None,
-            research_config: str | Path | None = None) -> Path:
-    """Convert a research model file (or run folder) into a ProtoQPM checkpoint at ``out_path``."""
+def convert(legacy_path: str | Path, out_path: str | Path, overrides: list[str] | None = None,
+            legacy_config: str | Path | None = None) -> Path:
+    """Convert a legacy model file (or run folder) into a ProtoQPM checkpoint at ``out_path``."""
     from .train import build_model  # local import: train imports heavy modules
 
-    model_path = find_model(research_path)
-    rcfg = load_research_config(model_path, research_config)
+    model_path = find_model(legacy_path)
+    rcfg = load_legacy_config(model_path, legacy_config)
     check_supported(rcfg)
-    cfg = research_to_config(rcfg, overrides)
+    cfg = legacy_to_config(rcfg, overrides)
     state = torch.load(model_path, map_location="cpu", weights_only=True)
     qpm_dir = _search_up(model_path, "qpm_constants_saved")
     new_state, sparse = convert_state_dict(state, rcfg, qpm_dir)
@@ -268,7 +294,7 @@ def convert(research_path: str | Path, out_path: str | Path, overrides: list[str
         raise ValueError(f"Adapter input width {in_dim} does not match {cfg.backbone.arch}/"
                          f"{cfg.backbone.model_type} ({expected})")
     n_classes = int(sparse["weight"].shape[0] if sparse else new_state["classifier.weight"].shape[0])
-    known = RESEARCH_DATASETS.get(rcfg.get("dataset", ""), (None, None))[1]
+    known = LEGACY_DATASETS.get(rcfg.get("dataset", ""), (None, None))[1]
     if known is not None and known != n_classes:
         raise ValueError(f"{rcfg['dataset']} has {known} classes but the model has {n_classes}")
 
@@ -283,7 +309,7 @@ def convert(research_path: str | Path, out_path: str | Path, overrides: list[str
 
     projected = "projection" in model_path.parts
     info_path = _search_up(model_path, "prototype_info.json", levels=2) if projected else None
-    research_info = json.loads(info_path.read_text()) if info_path else None
+    legacy_info = json.loads(info_path.read_text()) if info_path else None
     if projected:
         model.prototypes.requires_grad_(False)
     out_path = Path(out_path).expanduser()
@@ -297,7 +323,7 @@ def convert(research_path: str | Path, out_path: str | Path, overrides: list[str
         "projected": projected,
         "prototypes": None,
         "converted_from": str(model_path),
-        "research_prototype_info": research_info,
+        "legacy_prototype_info": legacy_info,
     }, out_path)
     log.info("Converted %s (%s, %d classes) -> %s", model_path, "QPM" if sparse else "dense", n_classes, out_path)
     return out_path

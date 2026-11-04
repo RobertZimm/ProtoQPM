@@ -3,11 +3,10 @@
 Every image becomes a token tensor of shape ``(n_patches + 1, dim)``: the
 final-layer patch tokens followed by one global token. The global token is the
 CLS token where the encoder has one, otherwise the mean over the patch tokens
-(iJEPA, SigLIP2), exactly as in the research code's feature stores. Register /
+(iJEPA, SigLIP2). Register /
 storage tokens are dropped.
 
-A backbone is selected by ``(arch, model_type)``, the same names as in the
-research code's ``configs/backbones/backbones.yaml``:
+A backbone is selected by ``(arch, model_type)``:
 
 =========  ==========================================================================
 arch       model_type
@@ -163,13 +162,39 @@ def default_normalization(spec: Spec) -> tuple[tuple[float, ...], tuple[float, .
     return (SIGLIP_MEAN, SIGLIP_STD) if spec.arch == "siglip2" else (IMAGENET_MEAN, IMAGENET_STD)
 
 
+# Per-dataset image statistics for ``data.normalization = "dataset_minmax"``.
+DATASET_STATS = {
+    "imagenet": (IMAGENET_MEAN, IMAGENET_STD),
+    "cub2011": ((0.4853, 0.4964, 0.4295), (0.2300, 0.2258, 0.2625)),
+    "traveling_birds": ((0.4584, 0.4369, 0.3957), (0.2610, 0.2569, 0.2722)),
+    "stanford_cars": ((0.4593, 0.4466, 0.4453), (0.2920, 0.2910, 0.2988)),
+    "fgvc_aircraft": ((0.4827, 0.5130, 0.5352), (0.2236, 0.2170, 0.2478)),
+}
+
+
 def input_normalization(cfg) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """``(mean, std)`` for ``cfg.data.normalization`` (``imagenet`` or ``backbone``)."""
+    """``(mean, std)`` for ``cfg.data.normalization``.
+
+    * ``imagenet``: ImageNet statistics for every backbone
+    * ``backbone``: each backbone's own pretraining statistics (differs only for SigLIP2)
+    * ``dataset_minmax``: the statistics of ``data.dataset_stats``; the image is then
+      min-max rescaled to [0, 1] (see :func:`uses_minmax`)
+    """
     if cfg.data.normalization == "imagenet":
         return IMAGENET_MEAN, IMAGENET_STD
     if cfg.data.normalization == "backbone":
         return default_normalization(get_spec(cfg.backbone.arch, cfg.backbone.model_type))
-    raise ValueError(f"data.normalization must be 'imagenet' or 'backbone', got {cfg.data.normalization!r}")
+    if cfg.data.normalization == "dataset_minmax":
+        if cfg.data.dataset_stats not in DATASET_STATS:
+            raise ValueError(f"data.dataset_stats must be one of {sorted(DATASET_STATS)}, "
+                             f"got {cfg.data.dataset_stats!r}")
+        return DATASET_STATS[cfg.data.dataset_stats]
+    raise ValueError(f"data.normalization must be 'imagenet', 'backbone' or 'dataset_minmax', "
+                     f"got {cfg.data.normalization!r}")
+
+
+def uses_minmax(cfg) -> bool:
+    return cfg.data.normalization == "dataset_minmax"
 
 
 # ---------------------------------------------------------------------------

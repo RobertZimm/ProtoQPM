@@ -84,9 +84,12 @@ def test_default_head_matches_reference():
 def test_losses():
     frozen = torch.randn(2, 9, 8)
     assert losses.conservation_of_similarity(frozen, frozen) < 1e-6
+    other = torch.randn(2, 9, 8)
+    full = losses.conservation_of_similarity(frozen, other)
+    assert 0 < losses.conservation_of_similarity(frozen, other, pair_fraction=0.25) < 2 and full > 0
     emb = torch.randn(2, 9, 4)
     protos = torch.randn(6, 4, requires_grad=True)
-    loss = losses.representative_prototype(emb, protos, torch.tensor([0, 2, 5]), 0.3, 0.5)
+    loss = losses.prototype_grounding(emb, protos, torch.tensor([0, 2, 5]), 0.3, 0.5)
     loss.backward()
     assert protos.grad[[1, 3, 4]].abs().sum() == 0  # only selected prototypes move
 
@@ -120,7 +123,7 @@ def test_full_pipeline(tmp_path):
         f"experiment.output_dir={json.dumps(str(tmp_path / 'runs'))}", "experiment.device=cpu",
         f"data.cache_dir={json.dumps(str(tmp_path / 'cache'))}", f"data.root={json.dumps(str(tmp_path))}",
         "data.num_workers=0", "model.hidden_size=32", "model.n_features=16", "model.n_prototypes=8",
-        "dense.epochs=3", "finetune.epochs=2", "finetune.n_features=4", "finetune.n_per_class=2", "finetune.time_limit=30.0",
+        "dense.epochs=3", "finetune.epochs=2", "qpm.n_prototypes_selected=4", "qpm.n_prototypes_per_class=2", "qpm.time_limit=30.0",
     ])
     _write_fake_cache(cfg, True, 12)
     _write_fake_cache(cfg, False, 4)

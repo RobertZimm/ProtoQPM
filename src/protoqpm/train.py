@@ -1,14 +1,14 @@
 """The four ProtoQPM training stages.
 
 1. ``dense``      train MLP + prototypes + dense linear classifier (cross-entropy)
-2. ``qpm``        select ``n_features`` prototypes and assign ``n_per_class`` to every class
+2. ``qpm``        select N*_prot prototypes and assign N^c_prot of them to every class (BLDD layer)
 3. ``finetune``   train MLP + prototypes under the fixed sparse head
-                  (cross-entropy + CoFS + RPL)
+                  (cross-entropy + λ_CoFS·CoFS + λ_PG·prototype grounding)
 4. ``projection`` replace every prototype by its most similar training patch
 
 Every stage writes its result into the run directory and is skipped when that
-result already exists, so an interrupted run resumes where it stopped. The
-file layout follows the research code (``vfm_xai``), see :func:`run_paths`.
+result already exists, so an interrupted run resumes where it stopped. See
+:func:`run_paths` for the file layout.
 """
 from __future__ import annotations
 
@@ -67,12 +67,12 @@ def build_model(cfg: Config, num_classes: int, in_dim: int) -> ProtoQPM:
 
 
 def file_ext(cfg: Config) -> str:
-    """Model name stem of the research code: ``qpm_<n_features>_<n_per_class>_FinetunedModel``."""
-    return f"qpm_{cfg.finetune.n_features}_{cfg.finetune.n_per_class}_FinetunedModel"
+    """Model name stem: ``qpm_<N*_prot>_<N^c_prot>_FinetunedModel``."""
+    return f"qpm_{cfg.qpm.n_prototypes_selected}_{cfg.qpm.n_prototypes_per_class}_FinetunedModel"
 
 
 def run_paths(cfg: Config) -> dict[str, Path]:
-    """Files of one run, named as in the research code::
+    """Files of one run::
 
         <run_dir>/config.yaml
         <run_dir>/Trained_DenseModel.pth, Results_DenseModel.json, training_logs_dense.csv
@@ -212,10 +212,10 @@ def stage_dense(cfg: Config, train: TokenDataset, test: TokenDataset, device: to
 
 def stage_qpm(cfg: Config, model: ProtoQPM, train: TokenDataset, device: torch.device) -> dict:
     """Solve the QPM and write ``qpm_constants_saved/{A,R,sel,weight,qpm_stats}.pt``."""
-    ft, paths = cfg.finetune, run_paths(cfg)
+    q, paths = cfg.qpm, run_paths(cfg)
     scores = prototype_scores(model, train, cfg, device)
     labels = torch.as_tensor(train.labels)
-    if ft.use_normalisation:
+    if q.standardise:
         mean, std = scores.mean(0), scores.std(0, unbiased=False)
     else:
         mean, std = torch.zeros(scores.shape[1]), torch.ones(scores.shape[1])
@@ -225,8 +225,8 @@ def stage_qpm(cfg: Config, model: ProtoQPM, train: TokenDataset, device: torch.d
     torch.save(torch.as_tensor(r), paths["qpm_dir"] / "R.pt")
     torch.save({"mean": mean, "std": std}, paths["qpm_dir"] / "qpm_stats.pt")
     selection, weight, info = qpm.solve(
-        a, r, ft.n_features, ft.n_per_class, mip_gap=ft.mip_gap, time_limit=ft.time_limit,
-        threads=ft.gurobi_threads, log_file=paths["gurobi_log"])
+        a, r, q.n_prototypes_selected, q.n_prototypes_per_class, mip_gap=q.mip_gap, time_limit=q.time_limit,
+        threads=q.gurobi_threads, log_file=paths["gurobi_log"])
     selection = torch.as_tensor(selection)
     torch.save(selection, paths["qpm_dir"] / "sel.pt")
     torch.save(weight.float(), paths["qpm"])
@@ -250,10 +250,11 @@ def stage_finetune(cfg: Config, model: ProtoQPM, train: TokenDataset, test: Toke
     def loss_fn(model, tokens, labels, out):
         terms = {"ce": F.cross_entropy(out.logits, labels)}
         if ft.cofs_weight > 0:
-            terms["cofs"] = ft.cofs_weight * losses.conservation_of_similarity(tokens[:, :-1], out.embeddings)
-        if ft.rpl_weight > 0:
-            terms["rpl"] = ft.rpl_weight * losses.representative_prototype(
-                out.embeddings, model.prototypes, model.selection, ft.rpl_temperature, ft.rpl_worst_k_fraction,
+            terms["cofs"] = ft.cofs_weight * losses.conservation_of_similarity(
+                tokens[:, :-1], out.embeddings, ft.cofs_pair_fraction)
+        if ft.pg_weight > 0:
+            terms["pg"] = ft.pg_weight * losses.prototype_grounding(
+                out.embeddings, model.prototypes, model.selection, ft.pg_temperature, ft.pg_worst_k_fraction,
                 similarity_fn=model.raw_similarity)
         return terms
 
@@ -309,8 +310,7 @@ def stage_projection(cfg: Config, model: ProtoQPM, train: TokenDataset, device: 
 # ---------------------------------------------------------------------------
 
 def save_checkpoint(path: Path, model: ProtoQPM, cfg: Config, train: TokenDataset, **extra) -> None:
-    """Self-contained checkpoint: config, class names and weights (unlike the research
-    code's bare state dicts, it can be used without the run directory)."""
+    """Self-contained checkpoint: config, class names and weights, usable without the run directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
         "format": "protoqpm-1",

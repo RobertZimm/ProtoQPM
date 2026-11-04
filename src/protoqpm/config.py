@@ -32,6 +32,7 @@ class DataConfig:
     test_dir: str = "test"
     img_size: int = 224
     normalization: str = "imagenet"
+    dataset_stats: str = "cub2011"
     cache_dir: str = "~/.cache/protoqpm/features"
     num_workers: int = 4
     extract_batch_size: int = 64
@@ -75,23 +76,27 @@ class DenseConfig:
 
 
 @dataclass
-class FinetuneConfig:
-    # QPM selection + assignment (Gurobi)
-    n_features: int = 200
-    n_per_class: int = 6
+class QPMConfig:
+    """Quadratic-program selection of the BLDD layer (paper notation in brackets)."""
+    n_prototypes_selected: int = 200    # N*_prot
+    n_prototypes_per_class: int = 6     # N^c_prot
+    standardise: bool = True            # fixed training-set standardisation before the BLDD layer
     mip_gap: float = 5e-3
     time_limit: float = 10800.0
     gurobi_threads: int = 0
-    use_normalisation: bool = True
-    # finetuning with the sparse head fixed
+
+
+@dataclass
+class FinetuneConfig:
     epochs: int = 15
     batch_size: int = 16
     start_lr: float = 5e-3
     weight_decay: float = 8e-4
-    cofs_weight: float = 1.0
-    rpl_weight: float = 1.0
-    rpl_temperature: float = 0.3
-    rpl_worst_k_fraction: float = 0.1
+    cofs_weight: float = 1.0            # λ_CoFS
+    cofs_pair_fraction: float = 1.0     # η: uniform random fraction of patch pairs CoFS averages over
+    pg_weight: float = 1.0              # λ_PG, prototype grounding loss
+    pg_temperature: float = 0.3         # τ
+    pg_worst_k_fraction: float = 0.1    # κ
 
 
 @dataclass
@@ -113,6 +118,7 @@ class Config:
     backbone: BackboneConfig = field(default_factory=BackboneConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     dense: DenseConfig = field(default_factory=DenseConfig)
+    qpm: QPMConfig = field(default_factory=QPMConfig)
     finetune: FinetuneConfig = field(default_factory=FinetuneConfig)
     projection: ProjectionConfig = field(default_factory=ProjectionConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
@@ -135,10 +141,11 @@ DEFAULT_YAML = Path(__file__).with_name("default.yaml")
 
 
 # Keys with a fixed set of values; checked when a config is loaded. ``null`` in
-# YAML is accepted for keys that allow "none" (the research configs write null).
+# YAML is accepted for keys that allow "none".
 CHOICES: dict[tuple[str, str], tuple[str, ...]] = {
     ("data", "dataset"): ("cub", "imagefolder"),
-    ("data", "normalization"): ("imagenet", "backbone"),
+    ("data", "normalization"): ("imagenet", "backbone", "dataset_minmax"),
+    ("data", "dataset_stats"): ("imagenet", "cub2011", "traveling_birds", "stanford_cars", "fgvc_aircraft"),
     ("model", "activation"): ("relu", "gelu", "leaky_relu", "tanh", "sigmoid"),
     ("model", "proto_init_strat"): ("standard", "normal"),
     ("model", "proto_similarity_method"): ("cosine", "log_l2", "rbf"),

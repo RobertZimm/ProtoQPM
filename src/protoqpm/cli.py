@@ -89,8 +89,8 @@ def cmd_download(args) -> None:
 
 def cmd_convert(args) -> None:
     from .converter import convert
-    out = convert(args.research_model, args.output, overrides=args.overrides,
-                  research_config=args.research_config)
+    out = convert(args.legacy_model, args.output, overrides=args.overrides,
+                  legacy_config=args.legacy_config)
     print(f"Wrote {out}. Use it like any ProtoQPM checkpoint, e.g.: protoqpm evaluate {out}")
 
 
@@ -146,11 +146,11 @@ def main(argv: list[str] | None = None) -> None:
                    help="e.g. --set data.root=/new/path if the dataset moved")
     p.set_defaults(func=cmd_evaluate)
 
-    p = sub.add_parser("convert", help="convert a model trained with the research code (vfm_xai)")
-    p.add_argument("research_model", help="research .pth (Trained_DenseModel.pth, *_FinetunedModel.pth, "
+    p = sub.add_parser("convert", help="convert a checkpoint in the legacy format (bare state dict + config.yaml)")
+    p.add_argument("legacy_model", help="legacy .pth (Trained_DenseModel.pth, *_FinetunedModel.pth, "
                                           "*_knn.pth) or a run folder")
     p.add_argument("output", help="ProtoQPM checkpoint to write, e.g. cub_dinov2.pth")
-    p.add_argument("--research-config", help="the run's config.yaml (default: searched above the model)")
+    p.add_argument("--legacy-config", help="the run's config.yaml (default: searched above the model)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="SECTION.KEY=VALUE",
                    help="e.g. --set data.root=/data/CUB_200_2011 (real class names, needed for evaluate)")
     p.set_defaults(func=cmd_convert)

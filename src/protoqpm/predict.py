@@ -8,9 +8,8 @@ import torch
 from PIL import Image
 
 from .backbone import extract_tokens, load_backbone
-from .backbone import input_normalization
 from .config import from_dict
-from .data import image_transform
+from .data import config_transform
 from .train import load_checkpoint, resolve_device
 
 
@@ -49,7 +48,7 @@ class Predictor:
         self.prototype_sources = {p["prototype"]: p for p in (ckpt.get("prototypes") or [])}
         config = from_dict(cfg)
         self.backbone = load_backbone(config.backbone, config.data.img_size, self.device)
-        self.transform = image_transform(config.data.img_size, *input_normalization(config))
+        self.transform = config_transform(config)
 
     @torch.no_grad()
     def __call__(self, image: str | Path | Image.Image, top_k: int = 5) -> Prediction:

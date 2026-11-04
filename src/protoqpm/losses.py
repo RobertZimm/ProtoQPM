@@ -12,21 +12,30 @@ def _cosine_self_similarity(x: torch.Tensor) -> torch.Tensor:
     return x @ x.t()
 
 
-def conservation_of_similarity(frozen_patches: torch.Tensor, embeddings: torch.Tensor) -> torch.Tensor:
-    """CoFS: keep the patch-to-patch cosine similarity structure of the frozen
-    backbone. Mean absolute difference over all pairs of patches in the batch.
+def conservation_of_similarity(frozen_patches: torch.Tensor, embeddings: torch.Tensor,
+                               pair_fraction: float = 1.0) -> torch.Tensor:
+    """Conservation of Feature Similarity, L_CoFS = 1/|Π| Σ_{(i,j)∈Π} |S(F)_ij − S(Z)_ij|.
 
-    frozen_patches: (B, N, D) backbone patch tokens; embeddings: (B, N, E).
+    Keeps the patch-to-patch cosine similarity structure S(Z) of the frozen
+    backbone in the adapter's feature space F. Π is every pair of patches in the
+    batch, or a uniform random fraction η = ``pair_fraction`` of them.
+
+    frozen_patches: (B, N, D) backbone patch tokens Z; embeddings: (B, N, E) features F.
     """
     diff = (_cosine_self_similarity(embeddings) - _cosine_self_similarity(frozen_patches)).abs()
     n = diff.shape[0]
-    return diff.triu(diagonal=1).sum() / (n * (n - 1) / 2)
+    if pair_fraction >= 1.0:
+        return diff.triu(diagonal=1).sum() / (n * (n - 1) / 2)
+    i, j = torch.triu_indices(n, n, offset=1, device=diff.device)
+    m = max(1, math.ceil(pair_fraction * i.numel()))
+    pick = torch.randperm(i.numel(), device=diff.device)[:m]
+    return diff[i[pick], j[pick]].mean()
 
 
-def representative_prototype(embeddings: torch.Tensor, prototypes: torch.Tensor,
+def prototype_grounding(embeddings: torch.Tensor, prototypes: torch.Tensor,
                              selection: torch.Tensor | None, temperature: float = 0.3,
                              worst_k_fraction: float = 0.1, similarity_fn=None) -> torch.Tensor:
-    """RPL: pull the (selected) prototypes towards their closest patch in the batch.
+    """Prototype grounding, L_PG: pull the (selected) prototypes towards their closest patch in the batch.
 
     The closeness of a prototype is a soft maximum (``τ·logsumexp(sim/τ)``) of
     its similarity over all patches (cosine, or ``similarity_fn(patches, prototypes)

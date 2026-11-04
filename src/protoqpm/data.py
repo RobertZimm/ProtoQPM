@@ -27,7 +27,7 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 from tqdm import tqdm
 
-from .backbone import IMAGENET_MEAN, IMAGENET_STD, extract_tokens, input_normalization, load_backbone
+from .backbone import IMAGENET_MEAN, IMAGENET_STD, extract_tokens, input_normalization, load_backbone, uses_minmax
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -43,17 +43,26 @@ class Split:
     boxes: list[tuple[float, float, float, float]] | None = None  # (x, y, w, h)
 
 
-def image_transform(image_size: int = 224, mean=IMAGENET_MEAN, std=IMAGENET_STD) -> transforms.Compose:
-    """Square resize + normalisation (ImageNet statistics by default)."""
-    return transforms.Compose([
-        transforms.Resize((image_size, image_size)),
-        transforms.ToTensor(),
-        transforms.Normalize(mean, std),
-    ])
+class MinMaxScale:
+    """Rescale a whole image tensor to [0, 1] (one min and max over all channels)."""
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        lo, hi = x.min(), x.max()
+        return ((x - lo) / (hi - lo).clamp(min=1e-12)).clamp(0, 1)
+
+
+def image_transform(image_size: int = 224, mean=IMAGENET_MEAN, std=IMAGENET_STD,
+                    minmax: bool = False) -> transforms.Compose:
+    """Square resize + normalisation (ImageNet statistics by default), optionally
+    followed by a per-image min-max rescaling to [0, 1]."""
+    steps = [transforms.Resize((image_size, image_size)), transforms.ToTensor(), transforms.Normalize(mean, std)]
+    if minmax:
+        steps.append(MinMaxScale())
+    return transforms.Compose(steps)
 
 
 def config_transform(cfg: Config) -> transforms.Compose:
-    return image_transform(cfg.data.img_size, *input_normalization(cfg))
+    return image_transform(cfg.data.img_size, *input_normalization(cfg), minmax=uses_minmax(cfg))
 
 
 def config_backbone(cfg: Config, device: torch.device):
@@ -165,7 +174,7 @@ def cache_dir(cfg: Config, train: bool) -> Path:
         "img_size": cfg.data.img_size,
         "backbone": f"{cfg.backbone.arch}/{cfg.backbone.model_type}",
         "weights": cfg.backbone.weights,
-        "input_norm": [list(v) for v in input_normalization(cfg)],
+        "input_norm": [list(v) for v in input_normalization(cfg)] + (["minmax"] if uses_minmax(cfg) else []),
     }
     digest = hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()[:10]
     name = f"{cfg.data.dataset}_{Path(key['root']).name}_{cfg.backbone.arch}-{cfg.backbone.model_type}_{digest}"

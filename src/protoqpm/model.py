@@ -1,7 +1,7 @@
 """The ProtoQPM head that sits on top of the frozen backbone tokens.
 
-Five blocks, each set by the ``model`` config section (key names follow the
-research code, ``vfm_xai``):
+Five blocks, each set by the ``model`` config section (names as in the paper
+where it names them):
 
     tokens (B, N+1, D)
       --[Adapter]-------- n_layers x (Linear [-> BatchNorm] -> activation) --> patch embeddings (B, N, E)

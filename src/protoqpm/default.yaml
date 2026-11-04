@@ -1,5 +1,5 @@
 # ProtoQPM configuration: every available setting with its default value.
-# Key names follow the research code (vfm_xai) wherever it has the same setting.
+# Names follow the paper wherever it names a setting (its symbol is given in the comment).
 #
 # Copy this file (or run `protoqpm init-config my_run.yaml`), change what you
 # need and start training with `protoqpm train my_run.yaml`. Keys you leave out
@@ -20,8 +20,10 @@ data:
   train_dir: "train"          # imagefolder only: <root>/<train_dir>/<class>/<image>
   test_dir: "test"            # imagefolder only
   img_size: 224               # images are resized to img_size x img_size
-  normalization: "imagenet"   # "imagenet" (all backbones, as in the research code) or "backbone"
-                              # (the backbone's own pretraining statistics; differs only for siglip2)
+  normalization: "imagenet"   # imagenet: ImageNet statistics for every backbone
+                              # backbone: the backbone's own pretraining statistics (differs only for siglip2)
+                              # dataset_minmax: dataset_stats, then a per-image min-max rescaling to [0, 1]
+  dataset_stats: "cub2011"    # dataset_minmax only: imagenet | cub2011 | traveling_birds | stanford_cars | fgvc_aircraft
   cache_dir: "~/.cache/protoqpm/features"   # frozen backbone tokens are cached here (fp16)
   num_workers: 4
   extract_batch_size: 64      # batch size of the one-time backbone feature extraction
@@ -47,11 +49,11 @@ model:
   # [Adapter] n_layers x (Linear [-> BatchNorm] -> activation), widths D -> hidden_size -> ... -> n_features
   n_layers: 2                 # 0 = no adapter (prototypes live in the backbone space)
   hidden_size: 2048
-  n_features: 512             # adapter output = prototype dimension
+  n_features: 512             # N_f: adapter output = feature-space and prototype dimension
   use_batch_norm: true
   activation: "gelu"          # relu | gelu | leaky_relu | tanh | sigmoid
   # [Prototypes + Similarity] similarity of every patch embedding to every prototype
-  n_prototypes: 512           # prototypes learned in the dense stage (the QPM picks a subset)
+  n_prototypes: 512           # N_prot: prototypes learned in the dense stage (the QP selects N*_prot of them)
   proto_init_strat: "standard"   # standard (Kaiming uniform) | normal
   proto_similarity_method: "cosine"   # cosine | log_l2 (ProtoPNet log-distance) | rbf
   proto_rbf_gamma: 1.0e-3     # only for proto_similarity_method = rbf: exp(-gamma * d^2)
@@ -62,30 +64,33 @@ model:
   pooling_type: "max"         # max | avg | smooth_max (learnable Boltzmann soft maximum)
   init_method: "max"          # smooth_max only, initial alpha: max | avg | close_to_avg | soft_max | very_soft
 
-dense:                        # stage 1: [Classifier] dense linear layer, cross-entropy
+dense:                        # stage 1: dense training, the BLDD layer is still an unrestricted linear layer
   epochs: 15
   batch_size: 32
   start_lr: 0.001
   weight_decay: 0.0007
-  dropout: 0.2                # dropout in front of the dense classifier
+  dropout: 0.2                # dropout on the prototype-score vector before the dense decision layer
 
-finetune:                     # stages 2+3: [Classifier] QPM sparse binary assignment, then finetuning
-  n_features: 200             # prototypes kept by the QPM
-  n_per_class: 6              # prototypes assigned to every class
+qpm:                          # stage 2: [BLDD layer] quadratic-program selection and assignment (Gurobi)
+  n_prototypes_selected: 200  # N*_prot: prototypes the QP keeps
+  n_prototypes_per_class: 6   # N^c_prot: prototypes assigned to every class
+  standardise: true           # standardise the prototype scores with fixed training-set statistics
   mip_gap: 0.005              # Gurobi tolerances (per solve)
   time_limit: 10800.0         # seconds per Gurobi solve
   gurobi_threads: 0           # 0 = let Gurobi decide
-  use_normalisation: true     # standardise the prototype scores (training-set mean/std) in the sparse head
+
+finetune:                     # stage 3: fine-tune adapter + prototypes under the fixed BLDD layer
   epochs: 15
   batch_size: 16
   start_lr: 0.005
   weight_decay: 0.0008
-  cofs_weight: 1.0            # Conservation-of-Feature-Similarity loss (0 disables)
-  rpl_weight: 1.0             # Representative-Prototype loss (0 disables)
-  rpl_temperature: 0.3
-  rpl_worst_k_fraction: 0.1
+  cofs_weight: 1.0            # λ_CoFS: Conservation of Feature Similarity (0 disables)
+  cofs_pair_fraction: 1.0     # η: uniform random fraction of patch pairs CoFS averages over (1 = all)
+  pg_weight: 1.0              # λ_PG: prototype grounding loss (0 disables)
+  pg_temperature: 0.3         # τ: softness of the per-prototype maximum over patches
+  pg_worst_k_fraction: 0.1    # κ: the loss averages over the ⌈κ·N*_prot⌉ hardest-to-ground prototypes
 
-projection:                   # stage 4: replace every prototype by its most similar training patch (kNN)
+projection:                   # stage 4: replace every prototype by its most similar training patch
   use_projection: true
   batch_size: 64
 

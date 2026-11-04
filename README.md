@@ -8,6 +8,20 @@ small subset of them and assign **exactly `n_per_class` prototypes to every
 class**. A prediction is a sum of evidence: *"this is a Cardinal because these
 6 parts look like these 6 training patches"*.
 
+<p align="center">
+  <img src="docs/figures/cover.jpg" alt="ProtoQPM compares two similar bird species through their prototypes" width="100%">
+</p>
+
+<sub><b>ProtoQPM describes every class by a few grounded prototypes</b>, real
+training patches standing for the concepts it relies on, so classes can be
+compared through their assigned prototypes. Shown: two similar CUB-200-2011
+species (Eastern Towhee, top; Rose-breasted Grosbeak, bottom). The leftmost
+column overlays all of a class's prototypes. Every other column is one
+prototype: its index above, its grounding patch (the training patch it is
+projected onto) in the middle row, and brackets marking where it activates on
+each bird. The two species share four of their five prototypes; the one each
+has on its own (greyed on the other's row) is what tells them apart.</sub>
+
 This repository is a small, self-contained package that reproduces the
 default ProtoQPM training pipeline from the research code. It has one code path
 and one preprocessing pipeline, and it runs on every backbone the research code
@@ -27,6 +41,7 @@ Everything you'd change is set in a YAML file.
 - [Configuration](#configuration)
 - [Command line](#command-line)
 - [Python API](#python-api)
+- [Models trained with the research code](#models-trained-with-the-research-code)
 - [What a run produces](#what-a-run-produces)
 - [Practical notes](#practical-notes)
 - [Relation to the research code](#relation-to-the-research-code)
@@ -35,47 +50,29 @@ Everything you'd change is set in a YAML file.
 
 ## How it works
 
-ProtoQPM is a chain of six blocks. Each one is set in the config. The keys and
-option names follow the research code; the defaults are given in brackets.
+<p align="center">
+  <img src="docs/figures/method.png" alt="ProtoQPM architecture: frozen backbone, MLP adapter, prototype similarity, above-mean masking, max-pool, BLDD layer" width="100%">
+</p>
 
-```
- image (img_size × img_size, normalization)
-   │
- ┌─▼──────────────┐  backbone.arch / model_type                       [dinov2 / base_reg]
- │   Backbone     │  frozen; run once per image, tokens cached on disk
- └─┬──────────────┘
-   │  N patch tokens + 1 global token (CLS, or the patch mean)    (N × D)
- ┌─▼──────────────┐  model.n_layers × (Linear → [BatchNorm] → activation)        [2]
- │   Adapter      │  hidden_size, n_features, use_batch_norm, activation
- └─┬──────────────┘                                          [2048, 512, true, gelu]
-   │  N patch embeddings                                          (N × E)
- ┌─▼──────────────┐  model.proto_similarity_method to n_prototypes            [cosine, 512]
- │  Similarity    │  learned prototypes, then optional ReLU (apply_relu)        [true]
- └─┬──────────────┘
-   │  one activation map per prototype                            (P × N)
- ┌─▼──────────────┐  model.feature_maps_focus                       [above_mean_mask]
- │    Focus       │  suppress activations below each map's mean
- └─┬──────────────┘
- ┌─▼──────────────┐  model.pooling_type over the N patches                     [max]
- │   Pooling      │
- └─┬──────────────┘
-   │  one score per prototype                                     (P)
- ┌─▼──────────────┐  dense:    linear layer over all P scores (dense.dropout)
- │  Classifier    │  finetune: QPM picks n_features prototypes and assigns   [200]
- └─┬──────────────┘            n_per_class to every class, binary weights    [6]
-   │                           on standardised scores (use_normalisation)
-   ▼
- logits (C)
-```
+<sub><b>ProtoQPM at a glance.</b> An MLP adapter on a strictly frozen backbone
+maps the backbone space 𝒵 to a feature space ℱ. The CoFS loss keeps the
+pairwise similarity structure intact, S(𝒵) ≈ S(ℱ). Prototypes are real
+training patches in ℱ. Every patch is compared to them, above-mean masking
+suppresses background activation, and a max-pool gives one score per
+prototype. The binary low-dimensional decision (BLDD) layer found by the QPM
+then connects only a few scores to each class.</sub>
+
+Each block in the figure is set in the config. Keys and option names follow
+the research code; the defaults are what the figure shows:
 
 | Block | Config keys | Options |
 | --- | --- | --- |
-| Backbone | `backbone.arch`, `backbone.model_type`, `data.img_size`, `data.normalization` | see [Backbones](#backbones-and-their-weights); `imagenet` \| `backbone` |
-| Adapter | `model.n_layers`, `hidden_size`, `n_features`, `use_batch_norm`, `activation` | `n_layers: 0` = no adapter; activation `relu` \| `gelu` \| `leaky_relu` \| `tanh` \| `sigmoid` |
-| Similarity | `model.n_prototypes`, `proto_init_strat`, `proto_similarity_method`, `proto_rbf_gamma`, `apply_relu` | init `standard` \| `normal`; similarity `cosine` \| `log_l2` (ProtoPNet) \| `rbf` |
-| Focus | `model.feature_maps_focus` | `above_mean_mask` (x · 1[x > mean]) \| `center_relu` (max(x − mean, 0)) \| `none` |
-| Pooling | `model.pooling_type`, `init_method` | `max` \| `avg` \| `smooth_max` (learnable Boltzmann soft max; `init_method` sets its start) |
-| Classifier | `dense.dropout`; `finetune.n_features`, `n_per_class`, `use_normalisation`, `mip_gap`, `time_limit`, `gurobi_threads` | – |
+| Backbone (frozen) | `backbone.arch`, `backbone.model_type`, `data.img_size`, `data.normalization` | see [Backbones](#backbones-and-their-weights); `imagenet` \| `backbone` |
+| MLP adapter | `model.n_layers`, `hidden_size`, `n_features`, `use_batch_norm`, `activation` | `n_layers: 0` = no adapter; activation `relu` \| `gelu` \| `leaky_relu` \| `tanh` \| `sigmoid` |
+| Prototype similarity | `model.n_prototypes`, `proto_init_strat`, `proto_similarity_method`, `proto_rbf_gamma`, `apply_relu` | init `standard` \| `normal`; similarity `cosine` \| `log_l2` (ProtoPNet) \| `rbf` |
+| Above-mean masking | `model.feature_maps_focus` | `above_mean_mask` (x · 1[x > mean]) \| `center_relu` (max(x − mean, 0)) \| `none` |
+| Max-pool | `model.pooling_type`, `init_method` | `max` \| `avg` \| `smooth_max` (learnable Boltzmann soft max; `init_method` sets its start) |
+| BLDD layer (classifier) | `dense.dropout`; `finetune.n_features`, `n_per_class`, `use_normalisation`, `mip_gap`, `time_limit`, `gurobi_threads` | – |
 
 The prototype projection (stage 4) and the RPL loss use the same
 `proto_similarity_method` as the forward pass. The RPL temperature is tuned
@@ -90,6 +87,18 @@ resumes where it stopped:
 | 2. `qpm` | Scores all prototypes on the training set, builds the prototype–class correlation matrix **A** and the prototype similarity matrix **R**, and solves the QPM with Gurobi: choose `n_features` prototypes and assign `n_per_class` to every class. Two classes may not share the same prototype set, and similar prototypes are discouraged from being selected together. | – | `ft/qpm_constants_saved/{sel,weight,qpm_stats,A,R}.pt` |
 | 3. `finetune` | The classifier is now fixed: binary weights over (standardised) prototype scores. The adapter and prototypes are finetuned with cross-entropy, **CoFS** (Conservation of Feature Similarity: keep the patch-to-patch similarity structure of the backbone) and **RPL** (Representative Prototype Loss: pull the least represented prototypes towards real patches). | adapter, prototypes | `ft/qpm_<n_features>_<n_per_class>_FinetunedModel.pth` |
 | 4. `projection` | Every prototype is replaced by its most similar training patch, so each prototype *is* an actual image region. | – | `ft/projection/models/qpm_…_FinetunedModel_knn.pth`, `ft/projection/prototype_info.json` |
+
+<p align="center">
+  <img src="docs/figures/cofs_selfsim.png" alt="Nearest patches in backbone and adapter space for ProtoQPM and DINO-QPM" width="100%">
+</p>
+
+<sub><b>Why CoFS (stage 3).</b> Two units per model, each shown with its four
+nearest patches in the frozen backbone space 𝒵 (top) and in the adapter space
+ℱ (bottom). ProtoQPM's rows agree: its prototypes retrieve the same patches in
+both spaces, so the adapter keeps the backbone's self-similarity. DINO-QPM's
+abstract features have no real patch behind them (only the most-activating
+patch is shown), and its two rows disagree. `finetune.cofs_weight` sets the
+strength of this constraint.</sub>
 
 All optimisation uses schedule-free AdamW. Images are resized to `img_size` (224) and
 normalised with ImageNet statistics, for every backbone, as in the research code
@@ -426,6 +435,8 @@ protoqpm backbones [CONFIG] [--weights-dir D]  list the backbones and where thei
 protoqpm download CONFIG [--set k=v ...]       fetch the backbone weights of a config
 protoqpm extract CONFIG [--set k=v ...]        only build the feature cache
 protoqpm evaluate CHECKPOINT [--set k=v ...]   test accuracy (e.g. --set data.root=/moved/data)
+protoqpm convert RESEARCH_MODEL OUT.pth        convert a vfm_xai model (see below)
+         [--set data.root=...] [--research-config config.yaml]
 protoqpm predict CHECKPOINT IMG [IMG ...]      prediction + prototype evidence
                  [--top-k 5] [--device auto]
 ```
@@ -472,6 +483,53 @@ model, ckpt = protoqpm.load_checkpoint(final)
 out = model(tokens)            # tokens: (B, N + 1, D), e.g. (B, 257, 768) = 256 patch tokens + CLS for DINOv2 ViT-B/14
 out.logits, out.scores, out.maps, out.embeddings
 ```
+
+## Models trained with the research code
+
+`protoqpm convert` turns a model trained with the research code (`vfm_xai`)
+into a ProtoQPM checkpoint, so you can reuse existing runs without training
+again:
+
+```bash
+# a single model file ...
+protoqpm convert <log_dir>/ft/projection/models/qpm_200_6_FinetunedModel_knn.pth cub_dinov2.pth \
+    --set data.root=/data/CUB_200_2011
+# ... or a run folder (then the most advanced model in it is used: *_knn.pth > *_FinetunedModel.pth > Trained_DenseModel.pth)
+protoqpm convert <log_dir> cub_dinov2.pth --set data.root=/data/CUB_200_2011
+
+protoqpm evaluate cub_dinov2.pth
+protoqpm predict  cub_dinov2.pth bird.jpg
+```
+
+What it reads, the same way the research loader does:
+
+- the model `.pth`, a bare state dict, mapped as `seq.*` → adapter,
+  `proto_layer.prototypes` → prototypes, and `sldd_layer.*` → classifier;
+- the run's `config.yaml`, searched in the folders above the model. It sets the
+  backbone (`arch`, `model_type`), `data.img_size` and every `model`, `dense` and
+  `finetune` setting, and is translated to the ProtoQPM config;
+- for finetuned models, `qpm_constants_saved/sel.pt` (selected prototypes) and
+  the `(classes × selected)` assignment and score mean/std stored in the model
+  itself (`sldd_layer.layer.weight`, `sldd_layer.mean`, `sldd_layer.std`).
+
+`--set` overrides any setting of the converted config. Set `data.root` to get
+the real class names, which the research checkpoints don't store, and to be
+able to run `evaluate`. Without it, classes are named `class_000`, ….
+
+Only ProtoQPM models can be converted: the linear MLP adapter, a single
+embedding per prototype and the QPM (or dense) classifier. Other research
+settings (`relu_shift`, `proto_pre_pooling_mode`, `scale_feat_vec`, a
+transformer adapter, Q-SENN/SLDD heads, …) are refused with the offending key.
+
+The converter was checked against real `vfm_xai` models for the default
+ProtoQPM settings and for the `n_layers`, `use_dropout`, `use_batch_norm`,
+`activation`, `proto_similarity_method`, `feature_maps_focus`, `pooling_type`
+and `use_normalisation` options. Dense, finetuned and projected models give the
+same logits up to float rounding (≤ 1e-6).
+
+The research `prototype_info.json` is kept in the checkpoint as
+`research_prototype_info`, but `predict` doesn't show where converted
+prototypes came from.
 
 ## What a run produces
 

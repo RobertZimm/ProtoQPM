@@ -1,0 +1,303 @@
+"""Convert trained models of the research code (``vfm_xai``) into ProtoQPM checkpoints.
+
+A research run stores bare state dicts plus side files::
+
+    <log_dir>/config.yaml                                   resolved Hydra config
+    <log_dir>/Trained_DenseModel.pth                        dense model
+    <log_dir>/ft/.../qpm_constants_saved/sel.pt, weight.pt  QPM selection and (C, K) assignment
+    <log_dir>/ft/.../qpm_<nf>_<npc>_FinetunedModel.pth      finetuned QPM model
+    <log_dir>/ft/.../projection/models/<...>_knn.pth        projected (final) model
+    <log_dir>/ft/.../projection/prototype_info.json
+
+:func:`convert` takes one of the ``.pth`` files (or a run folder, then the most
+advanced model in it is used), finds ``config.yaml`` and ``qpm_constants_saved``
+in the parent folders exactly like the research loader, and writes a
+self-contained ProtoQPM checkpoint that ``protoqpm evaluate`` / ``predict`` /
+:func:`protoqpm.load_checkpoint` accept.
+
+    protoqpm convert /bigwork/.../ft/projection/models/qpm_200_6_FinetunedModel_knn.pth \\
+        cub_dinov2.pth --set data.root=/data/CUB_200_2011
+
+Only the ProtoQPM head is supported (linear MLP adapter + prototype layer + dense
+or QPM classifier); anything else is refused with the offending config key.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import torch
+import yaml
+
+from .backbone import get_spec
+from .config import Config, from_dict, parse_override
+
+log = logging.getLogger(__name__)
+
+# research dataset name -> (ProtoQPM data.dataset, number of classes)
+RESEARCH_DATASETS = {
+    "CUB2011": ("cub", 200), "TravelingBirds": ("imagefolder", 200), "ImageNet": ("imagefolder", 1000),
+    "StanfordCars": ("imagefolder", 196), "FGVCAircraft": ("imagefolder", 100),
+    "Fitzpatrick17k": ("imagefolder", 114), "CIFAR10": ("imagefolder", 10), "CIFAR100": ("imagefolder", 100),
+    "Flowers102": ("imagefolder", 102), "Food101": ("imagefolder", 101), "OxfordPets": ("imagefolder", 37),
+    "StanfordDogs": ("imagefolder", 120),
+}
+
+# research config value that must hold for the model to be representable here:
+# (section, key): allowed values (missing keys count as the first value)
+_REQUIRED = {
+    ("model", "use_prototypes"): (True,),
+    ("model", "proto_method"): ("other",),
+    ("model", "arch"): ("linear",),
+    ("model", "arch_type"): ("normal",),
+    ("model", "residual"): (False,),
+    ("model", "scale_feat_vec"): (False,),
+    ("model", "relu_after_scaling"): (False,),
+    ("model", "relu_after_normalisation"): (False,),
+    ("model", "proto_pre_pooling_mode"): (None,),
+    ("model", "masking"): (None,),
+    ("model", "learn_masking"): (False,),
+}
+
+_MODEL_KEYS = ("n_layers", "hidden_size", "n_features", "use_batch_norm", "activation", "n_prototypes",
+               "proto_init_strat", "proto_similarity_method", "proto_rbf_gamma", "apply_relu",
+               "feature_maps_focus", "pooling_type", "init_method")
+_DENSE_KEYS = ("epochs", "batch_size", "start_lr", "weight_decay", "dropout")
+_FINETUNE_KEYS = ("n_features", "n_per_class", "mip_gap", "time_limit", "use_normalisation", "epochs",
+                  "batch_size", "start_lr", "weight_decay", "cofs_weight", "rpl_weight", "rpl_temperature",
+                  "rpl_worst_k_fraction")
+
+
+# ---------------------------------------------------------------------------
+# Locating the files of a research run
+# ---------------------------------------------------------------------------
+
+def _search_up(start: Path, name: str, levels: int = 6) -> Path | None:
+    folder = start if start.is_dir() else start.parent
+    for _ in range(levels + 1):
+        if (folder / name).exists():
+            return folder / name
+        if folder.parent == folder:
+            break
+        folder = folder.parent
+    return None
+
+
+def find_model(path: str | Path) -> Path:
+    """The ``.pth`` to convert: ``path`` itself, or the most advanced model in a run folder."""
+    path = Path(path).expanduser()
+    if path.is_file():
+        return path
+    if not path.is_dir():
+        raise FileNotFoundError(f"{path} does not exist")
+    for pattern in ("**/projection/models/*_knn.pth", "**/*_FinetunedModel.pth", "Trained_DenseModel.pth"):
+        hits = sorted(path.glob(pattern))
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            listing = "\n  ".join(str(h) for h in hits)
+            raise ValueError(f"{path} holds several models matching {pattern}; pass one of them:\n  {listing}")
+    raise FileNotFoundError(f"No research model (*_knn.pth, *_FinetunedModel.pth, Trained_DenseModel.pth) under {path}")
+
+
+def load_research_config(model_path: Path, config_path: str | Path | None = None) -> dict:
+    path = Path(config_path).expanduser() if config_path else _search_up(model_path, "config.yaml")
+    if path is None or not path.is_file():
+        raise FileNotFoundError(f"No config.yaml found above {model_path}; pass it with --research-config")
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    model = cfg.setdefault("model", {})
+    if "use_prototypes" in cfg:  # the research loader keeps both forms in sync
+        model.setdefault("use_prototypes", cfg["use_prototypes"])
+    log.info("Research config: %s", path)
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Config mapping
+# ---------------------------------------------------------------------------
+
+def check_supported(rcfg: dict) -> None:
+    problems = []
+    for (section, key), allowed in _REQUIRED.items():
+        value = (rcfg.get(section) or {}).get(key, allowed[0])
+        if value not in allowed:
+            problems.append(f"{section}.{key} = {value!r} (supported: {list(allowed)})")
+    if float((rcfg.get("model") or {}).get("relu_shift", 0.0) or 0.0) > 0:
+        problems.append("model.relu_shift > 0 (shifted ReLU is not supported)")
+    if rcfg.get("sldd_mode", "qpm") != "qpm":
+        problems.append(f"sldd_mode = {rcfg.get('sldd_mode')!r} (only qpm)")
+    if problems:
+        raise ValueError("This research model cannot be represented by ProtoQPM:\n  " + "\n  ".join(problems))
+
+
+def research_to_config(rcfg: dict, overrides: list[str] | None = None) -> Config:
+    """ProtoQPM :class:`Config` with the research run's settings (+ ``section.key=value`` overrides)."""
+    model, data = rcfg.get("model") or {}, rcfg.get("data") or {}
+    dataset = rcfg.get("dataset", "CUB2011")
+    layout = RESEARCH_DATASETS.get(dataset, ("imagefolder", None))[0]
+    raw: dict[str, dict[str, Any]] = {
+        "experiment": {"name": f"{dataset}_{rcfg.get('arch', 'dinov2')}_{rcfg.get('model_type', '')}".rstrip("_")},
+        "data": {"dataset": layout, "img_size": int(data.get("img_size", 224))},
+        "backbone": {"arch": rcfg.get("arch", "dinov2"), "model_type": rcfg.get("model_type", "base_reg")},
+        "model": {k: model[k] for k in _MODEL_KEYS if k in model},
+        "dense": {k: rcfg["dense"][k] for k in _DENSE_KEYS if k in (rcfg.get("dense") or {})},
+        "finetune": {k: rcfg["finetune"][k] for k in _FINETUNE_KEYS if k in (rcfg.get("finetune") or {})},
+        "projection": {"use_projection": bool((rcfg.get("projection") or {}).get("use_projection", True))},
+    }
+    if layout == "cub":
+        raw["data"]["crop_to_bbox"] = bool(data.get("crop", True))
+    if isinstance(rcfg.get("seed"), int):
+        raw["experiment"]["seed"] = rcfg["seed"]
+    for section in ("dense", "finetune"):  # research YAML may store ints where floats are expected
+        for key in ("start_lr", "weight_decay", "dropout", "mip_gap", "time_limit", "cofs_weight", "rpl_weight",
+                    "rpl_temperature", "rpl_worst_k_fraction"):
+            if key in raw[section]:
+                raw[section][key] = float(raw[section][key])
+    if "proto_rbf_gamma" in raw["model"]:
+        raw["model"]["proto_rbf_gamma"] = float(raw["model"]["proto_rbf_gamma"])
+    cfg = from_dict(raw)
+    get_spec(cfg.backbone.arch, cfg.backbone.model_type)  # fail early on unknown backbones
+    for text in overrides or []:
+        section, key, value = parse_override(text)
+        cfg = from_dict({section: {key: value}}, cfg)
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# State dict mapping
+# ---------------------------------------------------------------------------
+
+def _mlp_index_map(rcfg: dict) -> dict[int, int]:
+    """Research ``seq`` index -> ProtoQPM ``mlp`` index.
+
+    Research: per layer Linear, [BatchNorm], activation, [Dropout if use_dropout and not last];
+    ProtoQPM has no dropout modules inside the adapter (dropout only acts in training).
+    """
+    model = rcfg.get("model") or {}
+    n_layers = int(model.get("n_layers", 2))
+    bn, drop = bool(model.get("use_batch_norm", True)), bool(model.get("use_dropout", False))
+    mapping, r, p = {}, 0, 0
+    for i in range(n_layers):
+        for _ in range(2 + bn):  # linear, [bn], activation
+            mapping[r] = p
+            r += 1
+            p += 1
+        if drop and i < n_layers - 1:
+            r += 1
+    return mapping
+
+
+def convert_state_dict(state: dict[str, torch.Tensor], rcfg: dict, qpm_dir: Path | None) -> tuple[dict, dict | None]:
+    """Research state dict -> (ProtoQPM state dict, sparse head or None)."""
+    seq_map = _mlp_index_map(rcfg)
+    out: dict[str, torch.Tensor] = {}
+    for key, value in state.items():
+        if key.startswith("seq."):
+            idx, rest = key[4:].split(".", 1)
+            if int(idx) not in seq_map:
+                raise KeyError(f"Unexpected adapter parameter {key}")
+            out[f"mlp.{seq_map[int(idx)]}.{rest}"] = value
+        elif key == "proto_layer.prototypes":
+            if value.dim() != 2:
+                raise ValueError("Multi-embedding prototypes are not supported")
+            out["prototypes"] = value
+        elif key == "proto_layer.alpha":
+            out["pooling.alpha"] = value
+        elif key in ("sldd_layer.weight", "sldd_layer.bias"):
+            out["classifier." + key.split(".", 1)[1]] = value
+    if "prototypes" not in out:
+        raise KeyError("No proto_layer.prototypes in the checkpoint: not a prototype model")
+
+    sparse = None
+    if "sldd_layer.layer.weight" in state:
+        if "sldd_layer.layer.bias" in state:
+            raise ValueError("QPM head with a bias is not supported")
+        if qpm_dir is None:
+            raise FileNotFoundError("Finetuned model, but no qpm_constants_saved/ folder (sel.pt) found above it")
+        selection = torch.as_tensor(torch.load(qpm_dir / "sel.pt", map_location="cpu", weights_only=False)).long()
+        weight = torch.as_tensor(state["sldd_layer.layer.weight"]).float()
+        stored = torch.as_tensor(torch.load(qpm_dir / "weight.pt", map_location="cpu", weights_only=False)).float()
+        if stored.shape != weight.shape or not torch.equal(stored, weight):
+            log.warning("weight.pt differs from the weights in the checkpoint; using the checkpoint's")
+        k = len(selection)
+        mean = state.get("sldd_layer.mean", state.get("linear.mean"))
+        std = state.get("sldd_layer.std", state.get("linear.std"))
+        use_norm = bool((rcfg.get("finetune") or {}).get("use_normalisation", True))
+        if not use_norm or mean is None or std is None:
+            mean, std = torch.zeros(k), torch.ones(k)
+        sparse = {"selection": selection, "weight": weight, "mean": torch.as_tensor(mean).float(),
+                  "std": torch.as_tensor(std).float()}
+    return out, sparse
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def _class_names(cfg: Config, n_classes: int) -> list[str]:
+    if cfg.data.root:
+        from .data import load_split
+        names = load_split(cfg, train=True).class_names
+        if len(names) != n_classes:
+            raise ValueError(f"The dataset at data.root has {len(names)} classes, the model {n_classes}")
+        return names
+    log.warning("No data.root given: class names are class_000 ... (pass --set data.root=... for real names)")
+    return [f"class_{i:03d}" for i in range(n_classes)]
+
+
+def convert(research_path: str | Path, out_path: str | Path, overrides: list[str] | None = None,
+            research_config: str | Path | None = None) -> Path:
+    """Convert a research model file (or run folder) into a ProtoQPM checkpoint at ``out_path``."""
+    from .train import build_model  # local import: train imports heavy modules
+
+    model_path = find_model(research_path)
+    rcfg = load_research_config(model_path, research_config)
+    check_supported(rcfg)
+    cfg = research_to_config(rcfg, overrides)
+    state = torch.load(model_path, map_location="cpu", weights_only=True)
+    qpm_dir = _search_up(model_path, "qpm_constants_saved")
+    new_state, sparse = convert_state_dict(state, rcfg, qpm_dir)
+
+    first = new_state.get("mlp.0.weight")
+    in_dim = int(first.shape[1]) if first is not None else int(new_state["prototypes"].shape[1])
+    expected = get_spec(cfg.backbone.arch, cfg.backbone.model_type).embed_dim
+    if in_dim != expected:
+        raise ValueError(f"Adapter input width {in_dim} does not match {cfg.backbone.arch}/"
+                         f"{cfg.backbone.model_type} ({expected})")
+    n_classes = int(sparse["weight"].shape[0] if sparse else new_state["classifier.weight"].shape[0])
+    known = RESEARCH_DATASETS.get(rcfg.get("dataset", ""), (None, None))[1]
+    if known is not None and known != n_classes:
+        raise ValueError(f"{rcfg['dataset']} has {known} classes but the model has {n_classes}")
+
+    model = build_model(cfg, n_classes, in_dim)
+    if sparse:
+        model.make_sparse(sparse["selection"], sparse["weight"], sparse["mean"], sparse["std"])
+        new_state.update({f"classifier.{k}": v for k, v in sparse.items()})
+    missing, unexpected = model.load_state_dict(new_state, strict=False)
+    missing = [k for k in missing if not k.endswith("num_batches_tracked")]
+    if missing or unexpected:
+        raise RuntimeError(f"State dict mismatch. Missing: {missing}, unexpected: {unexpected}")
+
+    projected = "projection" in model_path.parts
+    info_path = _search_up(model_path, "prototype_info.json", levels=2) if projected else None
+    research_info = json.loads(info_path.read_text()) if info_path else None
+    if projected:
+        model.prototypes.requires_grad_(False)
+    out_path = Path(out_path).expanduser()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({
+        "format": "protoqpm-1",
+        "config": cfg.to_dict(),
+        "class_names": _class_names(cfg, n_classes),
+        "in_dim": in_dim,
+        "state_dict": model.state_dict(),
+        "projected": projected,
+        "prototypes": None,
+        "converted_from": str(model_path),
+        "research_prototype_info": research_info,
+    }, out_path)
+    log.info("Converted %s (%s, %d classes) -> %s", model_path, "QPM" if sparse else "dense", n_classes, out_path)
+    return out_path

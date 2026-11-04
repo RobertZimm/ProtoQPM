@@ -21,6 +21,7 @@ whose similarity exceeds a clique-derived threshold.
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -102,8 +103,43 @@ def _large_clique_size(graph: nx.Graph, check_size: int) -> int:
     return best
 
 
+def _deep_recursion(fn, *args, nodes: int):
+    """Run ``fn(*args)`` in a thread with a large stack and a raised recursion limit.
+
+    networkx's ``ramsey_R2`` recurses about once per node (several Python frames
+    each), which exceeds Python's default limit of 1000 for a few hundred prototypes.
+    """
+    import threading
+
+    result: dict = {}
+
+    def target():
+        try:
+            result["value"] = fn(*args)
+        except BaseException as e:  # re-raised in the caller
+            result["error"] = e
+
+    old_limit, old_stack = sys.getrecursionlimit(), threading.stack_size()
+    sys.setrecursionlimit(max(old_limit, 10_000, 20 * nodes + 1_000))
+    threading.stack_size(512 * 1024 * 1024)
+    try:
+        worker = threading.Thread(target=target)
+        worker.start()
+        worker.join()
+    finally:
+        threading.stack_size(old_stack)
+        sys.setrecursionlimit(old_limit)
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
+
+
 def _approx_max_clique(graph: nx.Graph, target: int) -> set:
     """Boppana & Halldórsson (1992) via independent sets of the complement, early stop."""
+    return _deep_recursion(_approx_max_clique_impl, graph, target, nodes=graph.number_of_nodes())
+
+
+def _approx_max_clique_impl(graph: nx.Graph, target: int) -> set:
     complement = nx.complement(graph)
     clique, iset = ramsey.ramsey_R2(complement)
     isets = [iset]

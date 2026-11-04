@@ -4,6 +4,7 @@ The pipeline test needs a working Gurobi license; the size-limited license
 shipped with recent ``gurobipy`` wheels is enough for the tiny problem here.
 """
 import json
+import sys
 import numpy as np
 import pytest
 import torch
@@ -173,3 +174,12 @@ def test_full_pipeline(tmp_path):
     assert ckpt["projected"] and len(ckpt["prototypes"]) == 8
     # resuming does not redo anything
     assert run(cfg)["final_test_acc"] == results["final_test_acc"]
+
+
+def test_clique_search_survives_deep_recursion():
+    """ramsey_R2 recurses once per node; 1500 nodes exceed Python's default limit of 1000."""
+    import networkx as nx
+    from protoqpm import qpm
+    clique = qpm._approx_max_clique(nx.complete_graph(1500), 10)
+    assert len(clique) >= 10
+    assert sys.getrecursionlimit() == 1000  # restored afterwards

@@ -25,18 +25,22 @@ def conservation_of_similarity(frozen_patches: torch.Tensor, embeddings: torch.T
 
 def representative_prototype(embeddings: torch.Tensor, prototypes: torch.Tensor,
                              selection: torch.Tensor | None, temperature: float = 0.3,
-                             worst_k_fraction: float = 0.1) -> torch.Tensor:
+                             worst_k_fraction: float = 0.1, similarity_fn=None) -> torch.Tensor:
     """RPL: pull the (selected) prototypes towards their closest patch in the batch.
 
     The closeness of a prototype is a soft maximum (``τ·logsumexp(sim/τ)``) of
-    its cosine similarity over all patches; the loss is minus the mean over the
+    its similarity over all patches (cosine, or ``similarity_fn(patches, prototypes)
+    -> (M, K)``, the model's ``proto_similarity_method``); the loss is minus the mean over the
     ``worst_k_fraction`` least represented prototypes. Patches are detached, so
     only the prototypes move.
     """
     if selection is not None:
         prototypes = prototypes[selection]
-    patches = F.normalize(embeddings.detach().reshape(-1, embeddings.shape[-1]), dim=-1)
-    sim = F.normalize(prototypes, dim=-1) @ patches.t()                     # (K, B*N)
+    patches = embeddings.detach().reshape(-1, embeddings.shape[-1])
+    if similarity_fn is None:
+        sim = F.normalize(prototypes, dim=-1) @ F.normalize(patches, dim=-1).t()  # (K, B*N)
+    else:
+        sim = similarity_fn(patches, prototypes).t()                            # (K, B*N)
     closeness = temperature * torch.logsumexp(sim / temperature, dim=1)    # (K,)
     k = max(1, math.ceil(closeness.numel() * worst_k_fraction))
     return -torch.topk(closeness, k, largest=False).values.mean()

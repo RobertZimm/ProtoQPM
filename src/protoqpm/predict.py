@@ -35,7 +35,7 @@ class Prediction:
 class Predictor:
     """Loads backbone + ProtoQPM head and explains predictions with prototypes.
 
-    >>> predictor = Predictor("runs/cub/model.pt")
+    >>> predictor = Predictor("runs/cub/ft/projection/models/qpm_200_6_FinetunedModel_knn.pth")
     >>> pred = predictor("bird.jpg")
     >>> pred.class_name, [e.prototype for e in pred.evidence]
     """
@@ -48,8 +48,8 @@ class Predictor:
         self.class_names: list[str] = ckpt["class_names"]
         self.prototype_sources = {p["prototype"]: p for p in (ckpt.get("prototypes") or [])}
         config = from_dict(cfg)
-        self.backbone = load_backbone(config.backbone, config.data.image_size, self.device)
-        self.transform = image_transform(config.data.image_size, *input_normalization(config))
+        self.backbone = load_backbone(config.backbone, config.data.img_size, self.device)
+        self.transform = image_transform(config.data.img_size, *input_normalization(config))
 
     @torch.no_grad()
     def __call__(self, image: str | Path | Image.Image, top_k: int = 5) -> Prediction:

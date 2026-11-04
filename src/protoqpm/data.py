@@ -53,11 +53,11 @@ def image_transform(image_size: int = 224, mean=IMAGENET_MEAN, std=IMAGENET_STD)
 
 
 def config_transform(cfg: Config) -> transforms.Compose:
-    return image_transform(cfg.data.image_size, *input_normalization(cfg))
+    return image_transform(cfg.data.img_size, *input_normalization(cfg))
 
 
 def config_backbone(cfg: Config, device: torch.device):
-    return load_backbone(cfg.backbone, cfg.data.image_size, device)
+    return load_backbone(cfg.backbone, cfg.data.img_size, device)
 
 
 def load_image(path: str, box: tuple[float, float, float, float] | None = None) -> Image.Image:
@@ -162,7 +162,7 @@ def cache_dir(cfg: Config, train: bool) -> Path:
         "root": str(Path(cfg.data.root).expanduser().resolve()),
         "crop_to_bbox": cfg.data.crop_to_bbox if cfg.data.dataset == "cub" else None,
         "split_dir": None if cfg.data.dataset == "cub" else (cfg.data.train_dir if train else cfg.data.test_dir),
-        "image_size": cfg.data.image_size,
+        "img_size": cfg.data.img_size,
         "backbone": f"{cfg.backbone.arch}/{cfg.backbone.model_type}",
         "weights": cfg.backbone.weights,
         "input_norm": [list(v) for v in input_normalization(cfg)],

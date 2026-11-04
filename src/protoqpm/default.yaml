@@ -1,4 +1,5 @@
 # ProtoQPM configuration: every available setting with its default value.
+# Key names follow the research code (vfm_xai) wherever it has the same setting.
 #
 # Copy this file (or run `protoqpm init-config my_run.yaml`), change what you
 # need and start training with `protoqpm train my_run.yaml`. Keys you leave out
@@ -18,13 +19,14 @@ data:
   crop_to_bbox: true          # cub only: crop every image to its ground-truth bounding box
   train_dir: "train"          # imagefolder only: <root>/<train_dir>/<class>/<image>
   test_dir: "test"            # imagefolder only
-  image_size: 224             # images are resized to image_size x image_size
+  img_size: 224               # images are resized to img_size x img_size
   normalization: "imagenet"   # "imagenet" (all backbones, as in the research code) or "backbone"
                               # (the backbone's own pretraining statistics; differs only for siglip2)
   cache_dir: "~/.cache/protoqpm/features"   # frozen backbone tokens are cached here (fp16)
   num_workers: 4
   extract_batch_size: 64      # batch size of the one-time backbone feature extraction
 
+# [Backbone] frozen feature extractor -> N patch tokens + 1 global token (CLS, or patch mean)
 backbone:
   # Available (arch: model_type), run `protoqpm backbones` for the full table:
   #   dinov2:   small, small_reg, base, base_reg, large, large_reg, giant, giant_reg
@@ -42,36 +44,49 @@ backbone:
   weights: ""                 # optional: explicit checkpoint path or URL instead of <weights_dir>/<arch>/<file>
 
 model:
-  hidden_size: 2048           # width of the 2-layer MLP adapter
-  embed_dim: 512              # dimension the adapter maps patches (and prototypes) to
-  n_prototypes: 512           # prototypes learned in the dense stage (QPM picks a subset)
+  # [Adapter] n_layers x (Linear [-> BatchNorm] -> activation), widths D -> hidden_size -> ... -> n_features
+  n_layers: 2                 # 0 = no adapter (prototypes live in the backbone space)
+  hidden_size: 2048
+  n_features: 512             # adapter output = prototype dimension
+  use_batch_norm: true
+  activation: "gelu"          # relu | gelu | leaky_relu | tanh | sigmoid
+  # [Prototypes + Similarity] similarity of every patch embedding to every prototype
+  n_prototypes: 512           # prototypes learned in the dense stage (the QPM picks a subset)
+  proto_init_strat: "standard"   # standard (Kaiming uniform) | normal
+  proto_similarity_method: "cosine"   # cosine | log_l2 (ProtoPNet log-distance) | rbf
+  proto_rbf_gamma: 1.0e-3     # only for proto_similarity_method = rbf: exp(-gamma * d^2)
+  apply_relu: true            # ReLU on the similarity maps
+  # [Focus] per (image, prototype): suppress activations below the map's mean
+  feature_maps_focus: "above_mean_mask"   # above_mean_mask (keep peaks) | center_relu (subtract mean, ReLU) | none
+  # [Pooling] over the patches -> one score per prototype
+  pooling_type: "max"         # max | avg | smooth_max (learnable Boltzmann soft maximum)
+  init_method: "max"          # smooth_max only, initial alpha: max | avg | close_to_avg | soft_max | very_soft
 
-dense:                      # stage 1: dense prototype model, cross-entropy
+dense:                        # stage 1: [Classifier] dense linear layer, cross-entropy
   epochs: 15
   batch_size: 32
-  lr: 0.001
+  start_lr: 0.001
   weight_decay: 0.0007
   dropout: 0.2                # dropout in front of the dense classifier
 
-qpm:                        # stage 2: QPM prototype selection + assignment (Gurobi)
-  n_features: 200             # prototypes kept
+finetune:                     # stages 2+3: [Classifier] QPM sparse binary assignment, then finetuning
+  n_features: 200             # prototypes kept by the QPM
   n_per_class: 6              # prototypes assigned to every class
-  mip_gap: 0.005
+  mip_gap: 0.005              # Gurobi tolerances (per solve)
   time_limit: 10800.0         # seconds per Gurobi solve
-  threads: 0                  # 0 = let Gurobi decide
-
-finetune:                   # stage 3: finetune with the sparse binary head fixed
+  gurobi_threads: 0           # 0 = let Gurobi decide
+  use_normalisation: true     # standardise the prototype scores (training-set mean/std) in the sparse head
   epochs: 15
   batch_size: 16
-  lr: 0.005
+  start_lr: 0.005
   weight_decay: 0.0008
-  cofs_weight: 1.0            # Conservation-of-Feature-Similarity loss
-  rpl_weight: 1.0             # Representative-Prototype loss
+  cofs_weight: 1.0            # Conservation-of-Feature-Similarity loss (0 disables)
+  rpl_weight: 1.0             # Representative-Prototype loss (0 disables)
   rpl_temperature: 0.3
   rpl_worst_k_fraction: 0.1
 
-projection:                 # stage 4: replace every prototype by its nearest training patch
-  enabled: true
+projection:                   # stage 4: replace every prototype by its most similar training patch (kNN)
+  use_projection: true
   batch_size: 64
 
 eval:

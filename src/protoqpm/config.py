@@ -30,7 +30,7 @@ class DataConfig:
     crop_to_bbox: bool = True
     train_dir: str = "train"
     test_dir: str = "test"
-    image_size: int = 224
+    img_size: int = 224
     normalization: str = "imagenet"
     cache_dir: str = "~/.cache/protoqpm/features"
     num_workers: int = 4
@@ -47,34 +47,46 @@ class BackboneConfig:
 
 @dataclass
 class ModelConfig:
+    # adapter
+    n_layers: int = 2
     hidden_size: int = 2048
-    embed_dim: int = 512
+    n_features: int = 512
+    use_batch_norm: bool = True
+    activation: str = "gelu"
+    # prototypes and similarity
     n_prototypes: int = 512
+    proto_init_strat: str = "standard"
+    proto_similarity_method: str = "cosine"
+    proto_rbf_gamma: float = 1e-3
+    apply_relu: bool = True
+    # focus and pooling
+    feature_maps_focus: str = "above_mean_mask"
+    pooling_type: str = "max"
+    init_method: str = "max"
 
 
 @dataclass
 class DenseConfig:
     epochs: int = 15
     batch_size: int = 32
-    lr: float = 1e-3
+    start_lr: float = 1e-3
     weight_decay: float = 7e-4
     dropout: float = 0.2
 
 
 @dataclass
-class QPMConfig:
+class FinetuneConfig:
+    # QPM selection + assignment (Gurobi)
     n_features: int = 200
     n_per_class: int = 6
     mip_gap: float = 5e-3
     time_limit: float = 10800.0
-    threads: int = 0
-
-
-@dataclass
-class FinetuneConfig:
+    gurobi_threads: int = 0
+    use_normalisation: bool = True
+    # finetuning with the sparse head fixed
     epochs: int = 15
     batch_size: int = 16
-    lr: float = 5e-3
+    start_lr: float = 5e-3
     weight_decay: float = 8e-4
     cofs_weight: float = 1.0
     rpl_weight: float = 1.0
@@ -84,7 +96,7 @@ class FinetuneConfig:
 
 @dataclass
 class ProjectionConfig:
-    enabled: bool = True
+    use_projection: bool = True
     batch_size: int = 64
 
 
@@ -101,7 +113,6 @@ class Config:
     backbone: BackboneConfig = field(default_factory=BackboneConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     dense: DenseConfig = field(default_factory=DenseConfig)
-    qpm: QPMConfig = field(default_factory=QPMConfig)
     finetune: FinetuneConfig = field(default_factory=FinetuneConfig)
     projection: ProjectionConfig = field(default_factory=ProjectionConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
@@ -123,7 +134,28 @@ class Config:
 DEFAULT_YAML = Path(__file__).with_name("default.yaml")
 
 
+# Keys with a fixed set of values; checked when a config is loaded. ``null`` in
+# YAML is accepted for keys that allow "none" (the research configs write null).
+CHOICES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("data", "dataset"): ("cub", "imagefolder"),
+    ("data", "normalization"): ("imagenet", "backbone"),
+    ("model", "activation"): ("relu", "gelu", "leaky_relu", "tanh", "sigmoid"),
+    ("model", "proto_init_strat"): ("standard", "normal"),
+    ("model", "proto_similarity_method"): ("cosine", "log_l2", "rbf"),
+    ("model", "feature_maps_focus"): ("above_mean_mask", "center_relu", "none"),
+    ("model", "pooling_type"): ("max", "avg", "smooth_max"),
+    ("model", "init_method"): ("max", "avg", "close_to_avg", "soft_max", "very_soft"),
+}
+
+
 def _coerce(section: str, key: str, value: Any, expected: type) -> Any:
+    choices = CHOICES.get((section, key))
+    if choices is not None:
+        if value is None and "none" in choices:
+            value = "none"
+        if value not in choices:
+            raise ValueError(f"{section}.{key} must be one of {list(choices)}, got {value!r}")
+        return value
     if expected is float and isinstance(value, int) and not isinstance(value, bool):
         return float(value)
     if expected is float and isinstance(value, str):
@@ -169,7 +201,7 @@ def parse_override(text: str) -> tuple[str, str, Any]:
         value = yaml.safe_load(raw_value.strip())
     except yaml.YAMLError:
         value = raw_value.strip()
-    if value is None:
+    if value is None and not raw_value.strip():
         value = ""
     return section, key, value
 

@@ -24,19 +24,22 @@ def test_default_yaml_matches_schema():
 def test_overrides_and_validation(tmp_path):
     path = tmp_path / "c.yaml"
     path.write_text('finetune:\n  epochs: 3\n  weight_decay: 1e-3\ndata:\n  root: "/data"\nmodel:\n')
-    cfg = load_config(path, ["finetune.lr=1", "experiment.name=abc"])
-    assert cfg.finetune.epochs == 3 and cfg.finetune.lr == 1.0 and cfg.experiment.name == "abc"
+    cfg = load_config(path, ["finetune.start_lr=1", "experiment.name=abc"])
+    assert cfg.finetune.epochs == 3 and cfg.finetune.start_lr == 1.0 and cfg.experiment.name == "abc"
     assert cfg.finetune.weight_decay == 1e-3  # YAML 1.1 reads 1e-3 as a string; it is coerced
-    assert load_config(None, ["finetune.lr=1e-4"]).finetune.lr == 1e-4
+    assert load_config(None, ["finetune.start_lr=1e-4"]).finetune.start_lr == 1e-4
     with pytest.raises(KeyError):
         load_config(None, ["finetune.epoch=3"])
     with pytest.raises(TypeError):
         load_config(None, ["finetune.epochs=abc"])
+    with pytest.raises(ValueError, match="pooling_type"):
+        load_config(None, ["model.pooling_type=median"])
+    assert load_config(None, ["model.feature_maps_focus=null"]).model.feature_maps_focus == "none"
     assert from_dict(yaml.safe_load(cfg.to_yaml())) == cfg
 
 
 def test_model_shapes_and_sparse_head():
-    model = ProtoQPM(num_classes=5, in_dim=24, hidden_size=32, embed_dim=16, n_prototypes=10).eval()
+    model = ProtoQPM(num_classes=5, in_dim=24, hidden_size=32, n_features=16, n_prototypes=10).eval()
     tokens = torch.randn(3, 17, 24)
     out = model(tokens)
     assert out.logits.shape == (3, 5) and out.maps.shape == (3, 10, 16) and out.embeddings.shape == (3, 16, 16)
@@ -45,6 +48,37 @@ def test_model_shapes_and_sparse_head():
     model.make_sparse(sel, weight, torch.zeros(3), torch.ones(3))
     out2 = model(tokens)
     assert torch.allclose(out2.logits, out2.scores[:, sel] @ weight.t())
+
+
+@pytest.mark.parametrize("opts", [
+    {},
+    {"n_layers": 0},
+    {"n_layers": 1, "use_batch_norm": False, "activation": "relu"},
+    {"n_layers": 3, "activation": "tanh"},
+    {"proto_similarity_method": "log_l2", "feature_maps_focus": "center_relu", "pooling_type": "avg"},
+    {"proto_similarity_method": "rbf", "apply_relu": False, "feature_maps_focus": "none",
+     "pooling_type": "smooth_max", "init_method": "soft_max", "proto_init_strat": "normal"},
+])
+def test_head_options(opts):
+    model = ProtoQPM(num_classes=4, in_dim=24, hidden_size=32, n_features=16, n_prototypes=6, **opts)
+    out = model(torch.randn(3, 10, 24))
+    embed = 24 if opts.get("n_layers") == 0 else 16
+    assert out.logits.shape == (3, 4) and out.maps.shape == (3, 6, 9) and out.embeddings.shape == (3, 9, embed)
+    out.logits.sum().backward()
+    assert model.prototypes.grad is not None
+    if opts.get("pooling_type") == "smooth_max":
+        assert model.pooling.alpha.grad is not None
+
+
+def test_default_head_matches_reference():
+    """Default options = the original ProtoQPM head (cosine, ReLU, above-mean mask, max)."""
+    model = ProtoQPM(num_classes=3, in_dim=8, hidden_size=12, n_features=6, n_prototypes=5).eval()
+    tokens = torch.randn(2, 5, 8)
+    emb = model.mlp(tokens)[:, :-1]
+    sim = torch.einsum("bne,pe->bpn", torch.nn.functional.normalize(emb, dim=-1),
+                       torch.nn.functional.normalize(model.prototypes, dim=-1)).relu()
+    ref = (sim * (sim > sim.mean(-1, keepdim=True))).max(-1).values
+    assert torch.allclose(model(tokens).scores, ref, atol=1e-6)
 
 
 def test_losses():
@@ -85,15 +119,23 @@ def test_full_pipeline(tmp_path):
     cfg = load_config(None, [
         f"experiment.output_dir={json.dumps(str(tmp_path / 'runs'))}", "experiment.device=cpu",
         f"data.cache_dir={json.dumps(str(tmp_path / 'cache'))}", f"data.root={json.dumps(str(tmp_path))}",
-        "data.num_workers=0", "model.hidden_size=32", "model.embed_dim=16", "model.n_prototypes=8",
-        "dense.epochs=3", "finetune.epochs=2", "qpm.n_features=4", "qpm.n_per_class=2", "qpm.time_limit=30.0",
+        "data.num_workers=0", "model.hidden_size=32", "model.n_features=16", "model.n_prototypes=8",
+        "dense.epochs=3", "finetune.epochs=2", "finetune.n_features=4", "finetune.n_per_class=2", "finetune.time_limit=30.0",
     ])
     _write_fake_cache(cfg, True, 12)
     _write_fake_cache(cfg, False, 4)
     results = run(cfg)
     for key in ("dense_test_acc", "finetune_test_acc", "final_test_acc", "qpm"):
         assert key in results
-    model, ckpt = load_checkpoint(cfg.run_dir / "model.pt")
+    run_dir = cfg.run_dir
+    for name in ("config.yaml", "Trained_DenseModel.pth", "Results_DenseModel.json", "training_logs_dense.csv",
+                 "ft/qpm_constants_saved/sel.pt", "ft/qpm_constants_saved/weight.pt",
+                 "ft/qpm_constants_saved/qpm_stats.pt", "ft/qpm_sol.json",
+                 "ft/qpm_4_2_FinetunedModel.pth", "ft/Results_qpm_4_2_FinetunedModel.json",
+                 "ft/training_logs_finetune.csv", "ft/projection/prototype_info.json",
+                 "ft/projection/Results_qpm_4_2_FinetunedModel_knn.json"):
+        assert (run_dir / name).is_file(), name
+    model, ckpt = load_checkpoint(run_dir / "ft/projection/models/qpm_4_2_FinetunedModel_knn.pth")
     assert model.is_sparse and len(model.selection) == 4
     assert (model.classifier.weight.sum(1) == 2).all()
     assert ckpt["projected"] and len(ckpt["prototypes"]) == 8

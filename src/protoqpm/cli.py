@@ -76,7 +76,7 @@ def cmd_download(args) -> None:
     spec = get_spec(b.arch, b.model_type)
     if spec.arch == "siglip2":
         from .backbone import load_backbone
-        load_backbone(b, cfg.data.image_size)
+        load_backbone(b, cfg.data.img_size)
         print(f"siglip2/{spec.model_type}: cached under {b.weights_dir}/siglip2")
         return
     paths = [weights_file(spec, b.weights_dir, b.weights)]

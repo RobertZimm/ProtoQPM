@@ -35,32 +35,63 @@ Everything you'd change is set in a YAML file.
 
 ## How it works
 
+ProtoQPM is a chain of six blocks. Each one is set in the config. The keys and
+option names follow the research code; the defaults are given in brackets.
+
 ```
- image ──► backbone, e.g. DINOv2 ViT-B/14 (frozen) ──► 256 patch tokens + CLS   (computed once, cached)
-                                             │
-                                     2-layer MLP adapter (Linear-BN-GELU ×2)
-                                             │
-                                     256 patch embeddings (512-d)
-                                             │
-                          cosine similarity to P prototypes, ReLU
-                          keep activations above the per-map mean
-                                             │
-                          max over patches ──► one score per prototype
-                                             │
-                     classifier: dense linear  ─(QPM)─►  sparse binary assignment
+ image (img_size × img_size, normalization)
+   │
+ ┌─▼──────────────┐  backbone.arch / model_type                       [dinov2 / base_reg]
+ │   Backbone     │  frozen; run once per image, tokens cached on disk
+ └─┬──────────────┘
+   │  N patch tokens + 1 global token (CLS, or the patch mean)    (N × D)
+ ┌─▼──────────────┐  model.n_layers × (Linear → [BatchNorm] → activation)        [2]
+ │   Adapter      │  hidden_size, n_features, use_batch_norm, activation
+ └─┬──────────────┘                                          [2048, 512, true, gelu]
+   │  N patch embeddings                                          (N × E)
+ ┌─▼──────────────┐  model.proto_similarity_method to n_prototypes            [cosine, 512]
+ │  Similarity    │  learned prototypes, then optional ReLU (apply_relu)        [true]
+ └─┬──────────────┘
+   │  one activation map per prototype                            (P × N)
+ ┌─▼──────────────┐  model.feature_maps_focus                       [above_mean_mask]
+ │    Focus       │  suppress activations below each map's mean
+ └─┬──────────────┘
+ ┌─▼──────────────┐  model.pooling_type over the N patches                     [max]
+ │   Pooling      │
+ └─┬──────────────┘
+   │  one score per prototype                                     (P)
+ ┌─▼──────────────┐  dense:    linear layer over all P scores (dense.dropout)
+ │  Classifier    │  finetune: QPM picks n_features prototypes and assigns   [200]
+ └─┬──────────────┘            n_per_class to every class, binary weights    [6]
+   │                           on standardised scores (use_normalisation)
+   ▼
+ logits (C)
 ```
+
+| Block | Config keys | Options |
+| --- | --- | --- |
+| Backbone | `backbone.arch`, `backbone.model_type`, `data.img_size`, `data.normalization` | see [Backbones](#backbones-and-their-weights); `imagenet` \| `backbone` |
+| Adapter | `model.n_layers`, `hidden_size`, `n_features`, `use_batch_norm`, `activation` | `n_layers: 0` = no adapter; activation `relu` \| `gelu` \| `leaky_relu` \| `tanh` \| `sigmoid` |
+| Similarity | `model.n_prototypes`, `proto_init_strat`, `proto_similarity_method`, `proto_rbf_gamma`, `apply_relu` | init `standard` \| `normal`; similarity `cosine` \| `log_l2` (ProtoPNet) \| `rbf` |
+| Focus | `model.feature_maps_focus` | `above_mean_mask` (x · 1[x > mean]) \| `center_relu` (max(x − mean, 0)) \| `none` |
+| Pooling | `model.pooling_type`, `init_method` | `max` \| `avg` \| `smooth_max` (learnable Boltzmann soft max; `init_method` sets its start) |
+| Classifier | `dense.dropout`; `finetune.n_features`, `n_per_class`, `use_normalisation`, `mip_gap`, `time_limit`, `gurobi_threads` | – |
+
+The prototype projection (stage 4) and the RPL loss use the same
+`proto_similarity_method` as the forward pass. The RPL temperature is tuned
+for cosine similarity, so retune `finetune.rpl_temperature` for `log_l2` or `rbf`.
 
 Training runs in four stages. Each one saves its result, so an interrupted run
 resumes where it stopped:
 
 | Stage | What happens | Trains | Output |
 | --- | --- | --- | --- |
-| 1. `dense` | Prototype model with a dense linear classifier, cross-entropy. | MLP, prototypes, classifier | `dense.pt` |
-| 2. `qpm` | Scores all prototypes on the training set, builds the prototype–class correlation matrix **A** and the prototype similarity matrix **R**, and solves the QPM with Gurobi: choose `n_features` prototypes and assign `n_per_class` to every class. Two classes may not share the same prototype set, and similar prototypes are discouraged from being selected together. | – | `qpm.pt` |
-| 3. `finetune` | The classifier is now fixed: binary weights over standardised prototype scores. The adapter and prototypes are finetuned with cross-entropy, **CoFS** (Conservation of Feature Similarity: keep the patch-to-patch similarity structure of the backbone) and **RPL** (Representative Prototype Loss: pull the least represented prototypes towards real patches). | MLP, prototypes | `finetune.pt` |
-| 4. `projection` | Every prototype is replaced by its nearest training patch, so each prototype *is* an actual image region. | – | `model.pt`, `prototypes.json` |
+| 1. `dense` | Prototype model with a dense linear classifier, cross-entropy. | adapter, prototypes, classifier | `Trained_DenseModel.pth` |
+| 2. `qpm` | Scores all prototypes on the training set, builds the prototype–class correlation matrix **A** and the prototype similarity matrix **R**, and solves the QPM with Gurobi: choose `n_features` prototypes and assign `n_per_class` to every class. Two classes may not share the same prototype set, and similar prototypes are discouraged from being selected together. | – | `ft/qpm_constants_saved/{sel,weight,qpm_stats,A,R}.pt` |
+| 3. `finetune` | The classifier is now fixed: binary weights over (standardised) prototype scores. The adapter and prototypes are finetuned with cross-entropy, **CoFS** (Conservation of Feature Similarity: keep the patch-to-patch similarity structure of the backbone) and **RPL** (Representative Prototype Loss: pull the least represented prototypes towards real patches). | adapter, prototypes | `ft/qpm_<n_features>_<n_per_class>_FinetunedModel.pth` |
+| 4. `projection` | Every prototype is replaced by its most similar training patch, so each prototype *is* an actual image region. | – | `ft/projection/models/qpm_…_FinetunedModel_knn.pth`, `ft/projection/prototype_info.json` |
 
-All optimisation uses schedule-free AdamW. Images are resized to 224×224 and
+All optimisation uses schedule-free AdamW. Images are resized to `img_size` (224) and
 normalised with ImageNet statistics, for every backbone, as in the research code
 (see `data.normalization`).
 
@@ -231,12 +262,12 @@ and the NeCo checkpoints (stored as `neco_<model_type>_*.ckpt`). Alternatively,
   global token, as in the research code. ProtoQPM only uses patch tokens for the
   prototypes. The global token only passes through the adapter's BatchNorm.
 - `ijepa/h16_in1k` was trained at 448 px. At other sizes its fixed sin-cos
-  positional embedding is rebuilt for the new grid. Set `data.image_size: 448`
+  positional embedding is rebuilt for the new grid. Set `data.img_size: 448`
   to use it at its native resolution.
 - `data.normalization: "backbone"` switches to each backbone's own input
   statistics. Only SigLIP2 differs (mean = std = 0.5). The default `"imagenet"`
   matches the research code.
-- Images must be square and `image_size` divisible by the patch size: 224 works
+- Images must be square and `img_size` divisible by the patch size: 224 works
   for patch 14, 16 and 8.
 
 ## Quick start
@@ -253,8 +284,10 @@ protoqpm init-config cub.yaml
 protoqpm train cub.yaml
 
 # 4. use the model
-protoqpm evaluate runs/protoqpm/model.pt
-protoqpm predict  runs/protoqpm/model.pt some_bird.jpg
+# the final model of a run (the path is also printed at the end of `train`):
+#   runs/<name>/ft/projection/models/qpm_200_6_FinetunedModel_knn.pth
+protoqpm evaluate runs/cub/ft/projection/models/qpm_200_6_FinetunedModel_knn.pth
+protoqpm predict  runs/cub/ft/projection/models/qpm_200_6_FinetunedModel_knn.pth some_bird.jpg
 ```
 
 `configs/` contains ready-made examples (`cub.yaml`, `stanford_cars.yaml`) that
@@ -316,7 +349,7 @@ Any value can also be overridden on the command line, which is handy for quick
 experiments and seed sweeps:
 
 ```bash
-protoqpm train cub.yaml --set experiment.seed=2 --set experiment.name=cub_seed2 --set qpm.n_per_class=5
+protoqpm train cub.yaml --set experiment.seed=2 --set experiment.name=cub_seed2 --set finetune.n_per_class=5
 ```
 
 Values are plain YAML. Two YAML quirks are handled for you: `1e-3` (which
@@ -338,7 +371,7 @@ run documents itself.
 | | `root` | `""` | Dataset location (see above) |
 | | `crop_to_bbox` | `true` | CUB only: crop to ground-truth boxes |
 | | `train_dir` / `test_dir` | `"train"` / `"test"` | ImageFolder only |
-| | `image_size` | `224` | Square input size |
+| | `img_size` | `224` | Square input size |
 | | `normalization` | `"imagenet"` | `imagenet` or `backbone` (the backbone's own statistics) |
 | | `cache_dir` | `~/.cache/protoqpm/features` | Where backbone tokens are cached |
 | | `num_workers` | `4` | DataLoader workers |
@@ -347,27 +380,39 @@ run documents itself.
 | | `model_type` | `"base_reg"` | Variant within the family |
 | | `weights_dir` | `~/.cache/protoqpm/weights` | Weights are read from / downloaded to `<weights_dir>/<arch>/<file>` |
 | | `weights` | `""` | Optional explicit checkpoint path or URL |
-| `model` | `hidden_size` | `2048` | MLP adapter width |
-| | `embed_dim` | `512` | Patch/prototype embedding size |
+| `model` | `n_layers` | `2` | Adapter depth (0 = no adapter) |
+| | `hidden_size` | `2048` | Adapter width |
+| | `n_features` | `512` | Adapter output = prototype dimension |
+| | `use_batch_norm` | `true` | BatchNorm after every adapter Linear |
+| | `activation` | `"gelu"` | `relu`, `gelu`, `leaky_relu`, `tanh`, `sigmoid` |
 | | `n_prototypes` | `512` | Prototypes learned in the dense stage |
+| | `proto_init_strat` | `"standard"` | `standard` (Kaiming uniform) or `normal` |
+| | `proto_similarity_method` | `"cosine"` | `cosine`, `log_l2`, `rbf` |
+| | `proto_rbf_gamma` | `1e-3` | `rbf` only |
+| | `apply_relu` | `true` | ReLU on the similarity maps |
+| | `feature_maps_focus` | `"above_mean_mask"` | `above_mean_mask`, `center_relu`, `none` (`null`) |
+| | `pooling_type` | `"max"` | `max`, `avg`, `smooth_max` |
+| | `init_method` | `"max"` | `smooth_max` start: `max`, `avg`, `close_to_avg`, `soft_max`, `very_soft` |
 | `dense` | `epochs`, `batch_size` | `15`, `32` | |
-| | `lr`, `weight_decay` | `1e-3`, `7e-4` | |
+| | `start_lr`, `weight_decay` | `1e-3`, `7e-4` | |
 | | `dropout` | `0.2` | Dropout before the dense classifier |
-| `qpm` | `n_features` | `200` | Prototypes kept |
+| `finetune` | `n_features` | `200` | Prototypes kept by the QPM |
 | | `n_per_class` | `6` | Prototypes per class |
 | | `mip_gap`, `time_limit` | `0.005`, `10800` s | Gurobi tolerances (per solve) |
-| | `threads` | `0` | Gurobi threads (0 = automatic) |
-| `finetune` | `epochs`, `batch_size` | `15`, `16` | |
-| | `lr`, `weight_decay` | `5e-3`, `8e-4` | |
+| | `gurobi_threads` | `0` | Gurobi threads (0 = automatic) |
+| | `use_normalisation` | `true` | Standardise prototype scores in the sparse head |
+| | `epochs`, `batch_size` | `15`, `16` | |
+| | `start_lr`, `weight_decay` | `5e-3`, `8e-4` | |
 | | `cofs_weight` | `1.0` | Weight of CoFS (0 disables) |
 | | `rpl_weight` | `1.0` | Weight of RPL (0 disables) |
 | | `rpl_temperature` | `0.3` | Softness of RPL's max over patches |
 | | `rpl_worst_k_fraction` | `0.1` | RPL averages over this fraction of least represented prototypes |
-| `projection` | `enabled` | `true` | Project prototypes onto training patches |
+| `projection` | `use_projection` | `true` | Project prototypes onto training patches |
 | | `batch_size` | `64` | |
 | `eval` | `batch_size` | `64` | |
 | | `every_n_epochs` | `5` | Test accuracy cadence during training (last epoch always) |
 
+Keys with a fixed set of values are checked when the config is loaded.
 The defaults are the ProtoQPM settings from the research code.
 
 ## Command line
@@ -390,9 +435,9 @@ Add `-v` before the command for debug logging (`protoqpm -v train ...`).
 Typical workflows:
 
 ```bash
-# try a different sparsity on an existing dense model: reuse dense.pt from another run
-mkdir -p runs/cub_n5 && cp runs/cub/dense.pt runs/cub_n5/
-protoqpm train cub.yaml --set experiment.name=cub_n5 --set qpm.n_per_class=5
+# try a different sparsity on an existing dense model: reuse Trained_DenseModel.pth from another run
+mkdir -p runs/cub_n5 && cp runs/cub/Trained_DenseModel.pth runs/cub_n5/
+protoqpm train cub.yaml --set experiment.name=cub_n5 --set finetune.n_per_class=5
 
 # same pipeline on another backbone (features are cached per backbone)
 protoqpm train cub.yaml --set experiment.name=cub_dinov3_b --set backbone.arch=dinov3 --set backbone.model_type=base
@@ -413,7 +458,8 @@ results = protoqpm.run(cfg)                       # same as `protoqpm train`
 print(results["final_test_acc"])
 
 # inference with explanations
-predictor = protoqpm.Predictor("runs/cub/model.pt")     # loads the backbone of the run + head
+final = "runs/cub/ft/projection/models/qpm_200_6_FinetunedModel_knn.pth"
+predictor = protoqpm.Predictor(final)     # loads the backbone of the run + head
 pred = predictor("bird.jpg", top_k=3)
 pred.class_name, pred.top                                # label and top-k (name, prob)
 for e in pred.evidence:                                  # prototypes of the predicted class
@@ -422,7 +468,7 @@ for e in pred.evidence:                                  # prototypes of the pre
     e.source                                             # training image + patch it was projected to
 
 # the bare head, on token tensors you computed yourself
-model, ckpt = protoqpm.load_checkpoint("runs/cub/model.pt")
+model, ckpt = protoqpm.load_checkpoint(final)
 out = model(tokens)            # tokens: (B, N + 1, D), e.g. (B, 257, 768) = 256 patch tokens + CLS for DINOv2 ViT-B/14
 out.logits, out.scores, out.maps, out.embeddings
 ```
@@ -430,21 +476,29 @@ out.logits, out.scores, out.maps, out.embeddings
 ## What a run produces
 
 ```
-runs/<name>/
-  config.yaml          resolved configuration of this run
-  dense_log.csv        per-epoch losses / accuracies, stage 1
-  dense.pt             dense model checkpoint
-  qpm.pt               selection, binary assignment, normalisation stats, solver info
-  gurobi.log           full Gurobi log
-  finetune_log.csv     per-epoch losses / accuracies, stage 3
-  finetune.pt          finetuned QPM model
-  model.pt             final model (after projection), the one to use
-  prototypes.json      for every prototype: source image, patch row/col, similarity, selected?
-  results.json         test accuracy after each stage, QP statistics, timings
+runs/<name>/                                  (file names as in the research code)
+  config.yaml                                 resolved configuration of this run
+  Trained_DenseModel.pth                      stage 1: dense model
+  Results_DenseModel.json                     its test accuracy
+  training_logs_dense.csv                     per-epoch losses / accuracies
+  ft/
+    qpm_constants_saved/A.pt, R.pt            stage 2: QPM constants (prototype-class, prototype-prototype)
+    qpm_constants_saved/sel.pt, weight.pt     selected prototypes and binary class assignment
+    qpm_constants_saved/qpm_stats.pt          score mean / std used by the sparse head
+    qpm_sol.json, gurobi.log                  solver statistics and full Gurobi log
+    qpm_200_6_FinetunedModel.pth              stage 3: finetuned QPM model
+    Results_qpm_200_6_FinetunedModel.json
+    training_logs_finetune.csv
+    projection/
+      models/qpm_200_6_FinetunedModel_knn.pth stage 4: final model, the one to use
+      Results_qpm_200_6_FinetunedModel_knn.json
+      prototype_info.json                     per prototype: source image, patch row/col, similarity, selected?
+  results.json                                summary: accuracy after each stage, QP statistics, timings
 ```
 
-Every `*.pt` checkpoint is self-contained: it holds the config, class names and
-weights, including the selection and assignment. You can load it with
+Every `*.pth` model is self-contained: it holds the config, class names and
+weights, including the selection and assignment. The research code stores bare
+state dicts instead. You can load it with
 `load_checkpoint` without the run directory.
 
 ## Practical notes
@@ -456,7 +510,7 @@ weights, including the selection and assignment. You can load it with
   with a ViT-B/14, roughly 3.3× that for ViT-g, and 4× for patch-8 models
   (784 patches). The
   QP solve is CPU-only and can take a while for sparse budgets, so tune
-  `qpm.time_limit` / `qpm.mip_gap` if needed. Because stages are resumable, you
+  `finetune.time_limit` / `finetune.mip_gap` if needed. Because stages are resumable, you
   can run the `qpm` stage on a different machine.
 - **Reproducibility.** Seeds are fixed. Bitwise reproducibility on GPU
   additionally needs `experiment.deterministic: true`. Gurobi results may vary
@@ -474,15 +528,19 @@ backbone, and drops everything else:
 - **Kept:** every trainable backbone of the research code (DINOv2, DINOv3 ViT /
   ConvNeXt / DINOTxt, DINO, iJEPA, SigLIP2, NeCo, SINDER, ResNet-50) with the
   same `(arch, model_type)` names and the same final-layer tokens (CLS, or the
-  patch mean for CLS-less encoders), ImageNet normalisation, the GELU/BN MLP adapter,
-  cosine prototypes with ReLU and the above-mean focus, max pooling, the
+  patch mean for CLS-less encoders), ImageNet normalisation, the linear MLP
+  adapter (`n_layers`, `use_batch_norm`, `activation`), the prototype layer with
+  its similarity (`cosine`, `log_l2`, `rbf`), focus (`above_mean_mask`,
+  `center_relu`) and pooling (`max`, `avg`, `smooth_max`) options, the
   dense → QPM (iterative mode with class-sparsity and deduplication refinement
   and the clique-based similarity penalty) → finetune (CE + CoFS + RPL) → kNN
-  projection pipeline, and schedule-free AdamW.
+  projection pipeline, schedule-free AdamW, and the research code's config key
+  names and run-directory file names.
 - **Removed:** the reference-only DreamSim backbone, multi-layer feature
   access, the text side of the text-aligned backbones (prototype naming), the legacy
-  min-max input normalisation, Q-SENN/SLDD regimes, alternative head
-  topologies, pooling and similarity functions, other losses (FDL, L1, spatial
+  min-max input normalisation, Q-SENN/SLDD regimes, the transformer adapter,
+  multi-embedding prototypes, shifted-ReLU warmup, pre-pooling softmax modes,
+  other losses (FDL, L1, spatial
   diversity, …), QPM ablation, linearised and hierarchical modes, SLURM/sweep
   orchestration, DDP, LMDB stores and the evaluation-metric suite (only test
   accuracy is reported).

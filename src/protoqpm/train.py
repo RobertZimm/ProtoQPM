@@ -7,7 +7,8 @@
 4. ``projection`` replace every prototype by its most similar training patch
 
 Every stage writes its result into the run directory and is skipped when that
-result already exists, so an interrupted run resumes where it stopped.
+result already exists, so an interrupted run resumes where it stopped. The
+file layout follows the research code (``vfm_xai``), see :func:`run_paths`.
 """
 from __future__ import annotations
 
@@ -56,9 +57,60 @@ def seed_everything(seed: int, deterministic: bool = False) -> None:
 
 
 def build_model(cfg: Config, num_classes: int, in_dim: int) -> ProtoQPM:
-    return ProtoQPM(num_classes=num_classes, in_dim=in_dim, hidden_size=cfg.model.hidden_size,
-                    embed_dim=cfg.model.embed_dim, n_prototypes=cfg.model.n_prototypes,
-                    dropout=cfg.dense.dropout)
+    m = cfg.model
+    return ProtoQPM(num_classes=num_classes, in_dim=in_dim, n_layers=m.n_layers, hidden_size=m.hidden_size,
+                    n_features=m.n_features, use_batch_norm=m.use_batch_norm, activation=m.activation,
+                    n_prototypes=m.n_prototypes, proto_init_strat=m.proto_init_strat,
+                    proto_similarity_method=m.proto_similarity_method, proto_rbf_gamma=m.proto_rbf_gamma,
+                    apply_relu=m.apply_relu, feature_maps_focus=m.feature_maps_focus,
+                    pooling_type=m.pooling_type, init_method=m.init_method, dropout=cfg.dense.dropout)
+
+
+def file_ext(cfg: Config) -> str:
+    """Model name stem of the research code: ``qpm_<n_features>_<n_per_class>_FinetunedModel``."""
+    return f"qpm_{cfg.finetune.n_features}_{cfg.finetune.n_per_class}_FinetunedModel"
+
+
+def run_paths(cfg: Config) -> dict[str, Path]:
+    """Files of one run, named as in the research code::
+
+        <run_dir>/config.yaml
+        <run_dir>/Trained_DenseModel.pth, Results_DenseModel.json, training_logs_dense.csv
+        <run_dir>/ft/qpm_constants_saved/{A,R,sel,weight,qpm_stats}.pt
+        <run_dir>/ft/qpm_sol.json, gurobi.log
+        <run_dir>/ft/<file_ext>.pth, Results_<file_ext>.json, training_logs_finetune.csv
+        <run_dir>/ft/projection/prototype_info.json
+        <run_dir>/ft/projection/models/<file_ext>_knn.pth      <- final model
+        <run_dir>/ft/projection/Results_<file_ext>_knn.json
+    """
+    run, ext = cfg.run_dir, file_ext(cfg)
+    ft = run / "ft"
+    qpm_dir = ft / "qpm_constants_saved"
+    proj = ft / "projection"
+    return {
+        "config": run / "config.yaml",
+        "dense": run / "Trained_DenseModel.pth",
+        "dense_results": run / "Results_DenseModel.json",
+        "dense_log": run / "training_logs_dense.csv",
+        "ft_dir": ft,
+        "qpm_dir": qpm_dir,
+        "qpm": qpm_dir / "weight.pt",          # the qpm stage is done when weight.pt exists
+        "qpm_sol": ft / "qpm_sol.json",
+        "gurobi_log": ft / "gurobi.log",
+        "finetune": ft / f"{ext}.pth",
+        "finetune_results": ft / f"Results_{ext}.json",
+        "finetune_log": ft / "training_logs_finetune.csv",
+        "prototype_info": proj / "prototype_info.json",
+        "projection": proj / "models" / f"{ext}_knn.pth",
+        "projection_results": proj / f"Results_{ext}_knn.json",
+        "summary": run / "results.json",
+    }
+
+
+def final_model_path(cfg: Config) -> Path:
+    """The model to use: the projected one, or the finetuned one without projection."""
+    paths = run_paths(cfg)
+    return paths["projection"] if cfg.projection.use_projection else paths["finetune"]
 
 
 @torch.no_grad()
@@ -152,23 +204,43 @@ def stage_dense(cfg: Config, train: TokenDataset, test: TokenDataset, device: to
         return {"ce": F.cross_entropy(out.logits, labels)}
 
     acc = train_epochs(model, train, test, epochs=cfg.dense.epochs, batch_size=cfg.dense.batch_size,
-                       lr=cfg.dense.lr, weight_decay=cfg.dense.weight_decay, loss_fn=loss_fn, cfg=cfg,
-                       device=device, log_path=cfg.run_dir / "dense_log.csv", stage="dense")
+                       lr=cfg.dense.start_lr, weight_decay=cfg.dense.weight_decay, loss_fn=loss_fn, cfg=cfg,
+                       device=device, log_path=run_paths(cfg)["dense_log"], stage="dense")
     log.info("Dense model: %.2f%% test accuracy", acc)
     return model
 
 
 def stage_qpm(cfg: Config, model: ProtoQPM, train: TokenDataset, device: torch.device) -> dict:
+    """Solve the QPM and write ``qpm_constants_saved/{A,R,sel,weight,qpm_stats}.pt``."""
+    ft, paths = cfg.finetune, run_paths(cfg)
     scores = prototype_scores(model, train, cfg, device)
     labels = torch.as_tensor(train.labels)
-    mean = scores.mean(0)
-    std = scores.std(0, unbiased=False)
+    if ft.use_normalisation:
+        mean, std = scores.mean(0), scores.std(0, unbiased=False)
+    else:
+        mean, std = torch.zeros(scores.shape[1]), torch.ones(scores.shape[1])
     a, r = qpm.qpm_constants(scores, labels, len(train.class_names))
+    paths["qpm_dir"].mkdir(parents=True, exist_ok=True)
+    torch.save(torch.as_tensor(a), paths["qpm_dir"] / "A.pt")
+    torch.save(torch.as_tensor(r), paths["qpm_dir"] / "R.pt")
+    torch.save({"mean": mean, "std": std}, paths["qpm_dir"] / "qpm_stats.pt")
     selection, weight, info = qpm.solve(
-        a, r, cfg.qpm.n_features, cfg.qpm.n_per_class, mip_gap=cfg.qpm.mip_gap,
-        time_limit=cfg.qpm.time_limit, threads=cfg.qpm.threads, log_file=cfg.run_dir / "gurobi.log")
-    return {"selection": torch.as_tensor(selection), "weight": weight.float(),
-            "mean": mean[selection], "std": std[selection], "info": info}
+        a, r, ft.n_features, ft.n_per_class, mip_gap=ft.mip_gap, time_limit=ft.time_limit,
+        threads=ft.gurobi_threads, log_file=paths["gurobi_log"])
+    selection = torch.as_tensor(selection)
+    torch.save(selection, paths["qpm_dir"] / "sel.pt")
+    torch.save(weight.float(), paths["qpm"])
+    paths["qpm_sol"].write_text(json.dumps(info, indent=2))
+    return info
+
+
+def load_qpm_solution(cfg: Config) -> dict:
+    """``selection``, ``weight`` and the (selected) normalisation stats of the qpm stage."""
+    d = run_paths(cfg)["qpm_dir"]
+    selection = torch.load(d / "sel.pt", weights_only=True)
+    stats = torch.load(d / "qpm_stats.pt", weights_only=True)
+    return {"selection": selection, "weight": torch.load(d / "weight.pt", weights_only=True),
+            "mean": stats["mean"][selection], "std": stats["std"][selection]}
 
 
 def stage_finetune(cfg: Config, model: ProtoQPM, train: TokenDataset, test: TokenDataset,
@@ -181,21 +253,23 @@ def stage_finetune(cfg: Config, model: ProtoQPM, train: TokenDataset, test: Toke
             terms["cofs"] = ft.cofs_weight * losses.conservation_of_similarity(tokens[:, :-1], out.embeddings)
         if ft.rpl_weight > 0:
             terms["rpl"] = ft.rpl_weight * losses.representative_prototype(
-                out.embeddings, model.prototypes, model.selection, ft.rpl_temperature, ft.rpl_worst_k_fraction)
+                out.embeddings, model.prototypes, model.selection, ft.rpl_temperature, ft.rpl_worst_k_fraction,
+                similarity_fn=model.raw_similarity)
         return terms
 
-    acc = train_epochs(model, train, test, epochs=ft.epochs, batch_size=ft.batch_size, lr=ft.lr,
+    acc = train_epochs(model, train, test, epochs=ft.epochs, batch_size=ft.batch_size, lr=ft.start_lr,
                        weight_decay=ft.weight_decay, loss_fn=loss_fn, cfg=cfg, device=device,
-                       log_path=cfg.run_dir / "finetune_log.csv", stage="finetune")
+                       log_path=run_paths(cfg)["finetune_log"], stage="finetune")
     log.info("Finetuned QPM model: %.2f%% test accuracy", acc)
     return model
 
 
 @torch.no_grad()
 def stage_projection(cfg: Config, model: ProtoQPM, train: TokenDataset, device: torch.device) -> list[dict]:
-    """Replace each prototype by its nearest (cosine) training patch embedding."""
+    """Replace each prototype by its most similar training patch embedding (kNN, k = 1),
+    using the model's ``proto_similarity_method``."""
     model.eval()
-    protos = torch.nn.functional.normalize(model.prototypes, dim=-1)
+    protos = model.prototypes
     best_sim = torch.full((protos.shape[0],), -float("inf"), device=device)
     best_patch = torch.zeros_like(model.prototypes)
     best_where = torch.zeros(protos.shape[0], 2, dtype=torch.long, device=device)  # (sample, patch)
@@ -203,7 +277,7 @@ def stage_projection(cfg: Config, model: ProtoQPM, train: TokenDataset, device: 
                                desc="Projecting prototypes"):
         emb = model.embed(tokens.to(device))                                # (B, N, E)
         flat = emb.reshape(-1, emb.shape[-1])
-        sim = protos @ torch.nn.functional.normalize(flat, dim=-1).t()     # (P, B*N)
+        sim = model.raw_similarity(flat).t()                               # (P, B*N)
         top, arg = sim.max(dim=1)
         better = top > best_sim
         best_sim[better] = top[better]
@@ -225,7 +299,7 @@ def stage_projection(cfg: Config, model: ProtoQPM, train: TokenDataset, device: 
             "patch_index": patch,
             "patch_row": patch // side,
             "patch_col": patch % side,
-            "cosine_similarity": best_sim[p].item(),
+            "similarity": best_sim[p].item(),
         })
     return info
 
@@ -235,6 +309,9 @@ def stage_projection(cfg: Config, model: ProtoQPM, train: TokenDataset, device: 
 # ---------------------------------------------------------------------------
 
 def save_checkpoint(path: Path, model: ProtoQPM, cfg: Config, train: TokenDataset, **extra) -> None:
+    """Self-contained checkpoint: config, class names and weights (unlike the research
+    code's bare state dicts, it can be used without the run directory)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
         "format": "protoqpm-1",
         "config": cfg.to_dict(),
@@ -266,27 +343,29 @@ def load_checkpoint(path: str | Path, map_location="cpu") -> tuple[ProtoQPM, dic
 # Full pipeline
 # ---------------------------------------------------------------------------
 
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
 def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> dict:
-    """Run (or resume) the ProtoQPM pipeline; returns the final results dict."""
+    """Run (or resume) the ProtoQPM pipeline; returns the summary dict (``results.json``)."""
     unknown = set(stages) - set(STAGES)
     if unknown:
         raise ValueError(f"Unknown stages {sorted(unknown)}; choose from {STAGES}")
-    run_dir = cfg.run_dir
-    run_dir.mkdir(parents=True, exist_ok=True)
-    cfg.save(run_dir / "config.yaml")
+    paths = run_paths(cfg)
+    paths["ft_dir"].mkdir(parents=True, exist_ok=True)
+    cfg.save(paths["config"])
     seed_everything(cfg.experiment.seed, cfg.experiment.deterministic)
     device = resolve_device(cfg.experiment.device)
-    log.info("Run directory: %s (device %s)", run_dir, device)
+    log.info("Run directory: %s (device %s)", cfg.run_dir, device)
 
     train, test = token_datasets(cfg, device)
-    results_path = run_dir / "results.json"
-    results = json.loads(results_path.read_text()) if results_path.is_file() and not force else {}
+    summary_path = paths["summary"]
+    results = json.loads(summary_path.read_text()) if summary_path.is_file() and not force else {}
 
     def save_results():
-        results_path.write_text(json.dumps(results, indent=2))
-
-    paths = {s: run_dir / f"{s}.pt" for s in ("dense", "qpm", "finetune")}
-    paths["projection"] = run_dir / "model.pt"
+        _write_json(summary_path, results)
 
     def todo(stage: str) -> bool:
         return stage in stages and (force or not paths[stage].is_file())
@@ -299,18 +378,17 @@ def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> d
     if todo("dense"):
         t = time.time()
         model = stage_dense(cfg, train, test, device)
-        results["dense_test_acc"] = evaluate(model, test, cfg, device)
-        results["dense_minutes"] = (time.time() - t) / 60
+        acc, minutes = evaluate(model, test, cfg, device), (time.time() - t) / 60
         save_checkpoint(paths["dense"], model, cfg, train)
+        _write_json(paths["dense_results"], {"accuracy": acc, "minutes": minutes})
+        results.update(dense_test_acc=acc, dense_minutes=minutes)
         save_results()
 
     # 2. QPM selection
     if todo("qpm"):
         need("dense")
         model, _ = load_checkpoint(paths["dense"])
-        sol = stage_qpm(cfg, model.to(device), train, device)
-        torch.save(sol, paths["qpm"])
-        results["qpm"] = sol["info"]
+        results["qpm"] = stage_qpm(cfg, model.to(device), train, device)
         save_results()
 
     # 3. finetune
@@ -318,32 +396,37 @@ def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> d
         need("dense")
         need("qpm")
         model, _ = load_checkpoint(paths["dense"])
-        sol = torch.load(paths["qpm"], weights_only=False)
+        sol = load_qpm_solution(cfg)
         model.make_sparse(sol["selection"], sol["weight"], sol["mean"], sol["std"])
         model = model.to(device)
         seed_everything(cfg.experiment.seed + 1, cfg.experiment.deterministic)
         t = time.time()
         model = stage_finetune(cfg, model, train, test, device)
-        results["finetune_test_acc"] = evaluate(model, test, cfg, device)
-        results["finetune_minutes"] = (time.time() - t) / 60
+        acc, minutes = evaluate(model, test, cfg, device), (time.time() - t) / 60
         save_checkpoint(paths["finetune"], model, cfg, train)
+        _write_json(paths["finetune_results"], {"accuracy": acc, "minutes": minutes})
+        results.update(finetune_test_acc=acc, finetune_minutes=minutes)
         save_results()
 
-    # 4. projection -> final model.pt
-    if todo("projection"):
+    # 4. projection -> ft/projection/models/<file_ext>_knn.pth
+    if cfg.projection.use_projection and todo("projection"):
         need("finetune")
         model, _ = load_checkpoint(paths["finetune"])
         model = model.to(device)
-        if cfg.projection.enabled:
-            info = stage_projection(cfg, model, train, device)
-            (run_dir / "prototypes.json").write_text(json.dumps(info, indent=2))
-        else:
-            info = None
+        info = stage_projection(cfg, model, train, device)
+        _write_json(paths["prototype_info"], info)
         acc = evaluate(model, test, cfg, device)
-        results["final_test_acc"] = acc
-        results["projected"] = cfg.projection.enabled
-        save_checkpoint(paths["projection"], model, cfg, train, projected=cfg.projection.enabled,
-                        prototypes=info)
+        paths["projection"].parent.mkdir(parents=True, exist_ok=True)
+        save_checkpoint(paths["projection"], model, cfg, train, projected=True, prototypes=info)
+        _write_json(paths["projection_results"], {"accuracy": acc})
+        results["projection_test_acc"] = acc
         save_results()
-        log.info("Final model: %.2f%% test accuracy -> %s", acc, paths["projection"])
+    if "projection" in stages or not cfg.projection.use_projection:
+        final = final_model_path(cfg)
+        if final.is_file():
+            results["final_test_acc"] = results.get(
+                "projection_test_acc" if cfg.projection.use_projection else "finetune_test_acc")
+            results["final_model"] = str(final)
+            save_results()
+            log.info("Final model: %.2f%% test accuracy -> %s", results["final_test_acc"], final)
     return results

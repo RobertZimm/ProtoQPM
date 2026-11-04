@@ -1,0 +1,16 @@
+# ProtoQPM on uncropped CUB-200-2011 (full images, no bounding-box crops),
+# DINOv2-B/14 with registers, (N*_prot = 200, N^c_prot = 6), every other setting
+# at its default. Run it over the five paper seeds (experiment.seeds), e.g.
+#   for s in 2847391 3748291 5647382 6190452 9182736; do
+#     protoqpm train configs/cub_uncropped.yaml --set experiment.seed=$s --set experiment.name=cub_uncropped/seed_$s
+#   done
+# Paper reference (Appendix M.6, Table A17, DINOv2-B/14, mean ± std over the five seeds):
+#   dense 86.5 ± 0.2, fine-tune 86.5 ± 0.4, projected 85.8 ± 0.3 % top-1.
+
+experiment:
+  name: "cub_uncropped"
+
+data:
+  dataset: "cub"
+  root: "/path/to/CUB_200_2011"   # folder containing images.txt, images/, ...
+  crop_to_bbox: false

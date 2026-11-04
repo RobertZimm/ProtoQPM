@@ -9,7 +9,8 @@
 experiment:
   name: "protoqpm"            # run directory name: <output_dir>/<name>
   output_dir: "runs"
-  seed: 42
+  seed: 2847391               # seed of a single run (`protoqpm train`)
+  seeds: [2847391, 3748291, 5647382, 6190452, 9182736]   # multi-seed runs: the five seeds of the paper
   device: "auto"              # "auto" (cuda if available), "cuda", "cuda:1", "cpu"
   deterministic: false        # strict cuDNN determinism (slower)
 

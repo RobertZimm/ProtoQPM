@@ -63,7 +63,7 @@ are the method of the paper:
 
 | Block | Config keys | Options |
 | --- | --- | --- |
-| Backbone (frozen) | `backbone.arch`, `backbone.model_type`, `data.img_size`, `data.normalization` | see [Backbones](#backbones-and-their-weights); `imagenet` \| `backbone` |
+| Backbone (frozen) | `backbone.arch`, `backbone.model_type`, `data.img_size`, `data.normalization` | see [Backbones](#backbones-and-their-weights); `imagenet` \| `backbone` \| `dataset_minmax` |
 | MLP adapter | `model.n_layers`, `hidden_size`, `n_features` (N<sub>f</sub>), `use_batch_norm`, `activation` | `n_layers: 0` = no adapter; activation `relu` \| `gelu` \| `leaky_relu` \| `tanh` \| `sigmoid` |
 | Prototype similarity | `model.n_prototypes` (N<sub>prot</sub>), `proto_init_strat`, `proto_similarity_method`, `proto_rbf_gamma`, `apply_relu` | init `standard` \| `normal`; similarity `cosine` \| `log_l2` (ProtoPNet) \| `rbf` |
 | Above-mean masking | `model.feature_maps_focus` | `above_mean_mask` (x · 1[x > mean]) \| `center_relu` (max(x − mean, 0)) \| `none` |
@@ -84,7 +84,7 @@ interrupted run resumes where it stopped:
 | --- | --- | --- | --- |
 | 1. `dense` | The BLDD layer is still an unrestricted linear layer over all N<sub>prot</sub> prototype scores; cross-entropy only. Dropout (`dense.dropout`, 0.2) acts on the prototype-score vector before this layer. | adapter, prototypes, classifier | `Trained_DenseModel.pth` |
 | 2. `qpm` | Scores all prototypes on the training set, builds the prototype–class correlation matrix **A** and the prototype–prototype similarity matrix **R**, and solves the quadratic program with Gurobi: select N\*<sub>prot</sub> prototypes and assign N<sup>c</sup><sub>prot</sub> of them to every class, trading off class–prototype correlation against similarity between the selected prototypes. | – | `ft/qpm_constants_saved/{sel,weight,qpm_stats,A,R}.pt` |
-| 3. `finetune` | The BLDD layer is now fixed: binary weights over prototype scores standardised with frozen training-set statistics, with no dropout. The adapter and prototypes are fine-tuned with L = L<sub>CE</sub> + λ<sub>PG</sub> L<sub>PG</sub> + λ<sub>CoFS</sub> L<sub>CoFS</sub>. The **prototype grounding** loss L<sub>PG</sub> pulls the ⌈κ N\*<sub>prot</sub>⌉ hardest-to-ground selected prototypes towards their most similar patch (soft maximum with temperature τ). **CoFS** (Conservation of Feature Similarity) keeps the adapter's patch-to-patch similarity structure close to the backbone's, S(ℱ) ≈ S(𝒵). | adapter, prototypes | `ft/qpm_<N*>_<Nc>_FinetunedModel.pth` |
+| 3. `finetune` | The BLDD layer is now fixed: binary weights over prototype scores standardised with frozen training-set statistics, with no dropout. The adapter and prototypes are fine-tuned with L = L<sub>CE</sub> + λ<sub>PG</sub> L<sub>PG</sub> + λ<sub>CoFS</sub> L<sub>CoFS</sub>. The **prototype grounding** loss L<sub>PG</sub> pulls the ⌈κ N\*<sub>prot</sub>⌉ hardest-to-ground selected prototypes towards their most similar patch in the current batch (soft maximum with temperature τ). **CoFS** (Conservation of Feature Similarity) keeps the adapter's patch-to-patch similarity structure close to the backbone's, S(ℱ) ≈ S(𝒵). | adapter, prototypes | `ft/qpm_<N*>_<Nc>_FinetunedModel.pth` |
 | 4. `projection` | Every prototype is replaced by its most similar patch over the whole training set, so each prototype *is* an actual image region. | – | `ft/projection/models/qpm_…_FinetunedModel_knn.pth`, `ft/projection/prototype_info.json` |
 
 <p align="center">
@@ -240,6 +240,9 @@ backbone:
 | `resnet50` | `imagenet` (torchvision ImageNet weights, last-stage 7×7 map) | 2048 | stride 32 | avg pool | automatic |
 
 `protoqpm backbones` prints this table with the exact file names and target paths.
+The paper evaluates DINOv2 (S/14, B/14, L/14 with registers), DINOv3 ViT-B/16,
+SigLIP 2 and I-JEPA ViT-H/14; the other backbones are supported but not part
+of its experiments.
 
 **Where weights go.** Every checkpoint is read from
 `<backbone.weights_dir>/<arch>/<file>` (default `~/.cache/protoqpm/weights`).
@@ -375,7 +378,8 @@ run documents itself.
 | --- | --- | --- | --- |
 | `experiment` | `name` | `"protoqpm"` | Run directory `<output_dir>/<name>` |
 | | `output_dir` | `"runs"` | |
-| | `seed` | `42` | Seeds Python, NumPy and PyTorch |
+| | `seed` | `2847391` | Seed of a single run (Python, NumPy, PyTorch) |
+| | `seeds` | the 5 paper seeds | Seeds of a multi-seed run: `[2847391, 3748291, 5647382, 6190452, 9182736]` |
 | | `device` | `"auto"` | `auto`, `cpu`, `cuda`, `cuda:1`, … |
 | | `deterministic` | `false` | Strict cuDNN determinism (slower) |
 | `data` | `dataset` | `"cub"` | `cub` or `imagefolder` |

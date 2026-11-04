@@ -14,11 +14,16 @@ from typing import Any
 import yaml
 
 
+# The five seeds of the paper's multi-seed results (the first three on ImageNet-1k).
+PAPER_SEEDS = (2847391, 3748291, 5647382, 6190452, 9182736)
+
+
 @dataclass
 class ExperimentConfig:
     name: str = "protoqpm"
     output_dir: str = "runs"
-    seed: int = 42
+    seed: int = 2847391
+    seeds: list[int] = field(default_factory=lambda: list(PAPER_SEEDS))
     device: str = "auto"
     deterministic: bool = False
 
@@ -176,6 +181,14 @@ def _coerce(section: str, key: str, value: Any, expected: type) -> Any:
     return value
 
 
+def _coerce_int_list(section: str, key: str, value: Any) -> list[int]:
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = [value]
+    if not isinstance(value, list) or not value or any(not isinstance(v, int) or isinstance(v, bool) for v in value):
+        raise TypeError(f"{section}.{key} must be a non-empty list of ints, got {value!r}")
+    return list(value)
+
+
 def from_dict(raw: dict[str, Any], base: Config | None = None) -> Config:
     """Merge a nested ``{section: {key: value}}`` dict onto ``base`` (defaults)."""
     cfg = dataclasses.replace(base) if base is not None else Config()
@@ -192,6 +205,9 @@ def from_dict(raw: dict[str, Any], base: Config | None = None) -> Config:
         for key, value in values.items():
             if key not in types:
                 raise KeyError(f"Unknown key {section}.{key}. Valid: {sorted(types)}")
+            if types[key] == "list[int]":
+                setattr(current, key, _coerce_int_list(section, key, value))
+                continue
             expected = {"int": int, "float": float, "bool": bool, "str": str}[types[key]]
             setattr(current, key, _coerce(section, key, value, expected))
         setattr(cfg, section, current)

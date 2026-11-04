@@ -87,6 +87,11 @@ def cmd_download(args) -> None:
         print(f"{spec.arch}/{spec.model_type}: {path}")
 
 
+def cmd_submit(args) -> None:
+    from .submit import submit
+    submit(args.config, args.launcher, overrides=args.overrides, dry_run=args.dry_run)
+
+
 def cmd_convert(args) -> None:
     from .converter import convert
     out = convert(args.legacy_model, args.output, overrides=args.overrides,
@@ -145,6 +150,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="SECTION.KEY=VALUE",
                    help="e.g. --set data.root=/new/path if the dataset moved")
     p.set_defaults(func=cmd_evaluate)
+
+    p = sub.add_parser("submit", help="submit a multi-seed run (experiment.seeds) to SLURM, one job per stage")
+    _add_config_args(p)
+    p.add_argument("--launcher", default="configs/slurm.yaml",
+                   help="launcher YAML (default: configs/slurm.yaml, see configs/slurm.example.yaml)")
+    p.add_argument("--dry-run", action="store_true", help="print the job scripts without writing or submitting")
+    p.set_defaults(func=cmd_submit)
 
     p = sub.add_parser("convert", help="convert a checkpoint in the legacy format (bare state dict + config.yaml)")
     p.add_argument("legacy_model", help="legacy .pth (Trained_DenseModel.pth, *_FinetunedModel.pth, "

@@ -38,6 +38,7 @@ has on its own (greyed on the other's row) is what tells them apart.</sub>
 - [Configuration](#configuration)
 - [Command line](#command-line)
 - [Python API](#python-api)
+- [Running on a SLURM cluster](#running-on-a-slurm-cluster)
 - [What a run produces](#what-a-run-produces)
 - [Practical notes](#practical-notes)
 
@@ -445,6 +446,8 @@ protoqpm backbones [CONFIG] [--weights-dir D]  list the backbones and where thei
 protoqpm download CONFIG [--set k=v ...]       fetch the backbone weights of a config
 protoqpm extract CONFIG [--set k=v ...]        only build the feature cache
 protoqpm evaluate CHECKPOINT [--set k=v ...]   test accuracy (e.g. --set data.root=/moved/data)
+protoqpm submit CONFIG [--set k=v ...]         multi-seed run on SLURM (see below)
+                [--launcher configs/slurm.yaml] [--dry-run]
 protoqpm predict CHECKPOINT IMG [IMG ...]      prediction + prototype evidence
                  [--top-k 5] [--device auto]
 ```
@@ -491,6 +494,53 @@ model, ckpt = protoqpm.load_checkpoint(final)
 out = model(tokens)            # tokens: (B, N + 1, D), e.g. (B, 257, 768) = 256 patch tokens + CLS for DINOv2 ViT-B/14;
                                # the last (global) token is ignored
 out.logits, out.scores, out.maps, out.embeddings
+```
+
+## Running on a SLURM cluster
+
+`protoqpm submit` runs a config over all seeds in `experiment.seeds` (by
+default the paper's five) on a SLURM cluster, with one job per stage, like
+this:
+
+| Job | Runs on | Array | Waits for |
+| --- | --- | --- | --- |
+| `extract` | GPU | – | – (fills the feature cache once, shared by all seeds) |
+| `dense` | GPU | one task per seed | `extract` |
+| `qpm` | CPU (Gurobi) | one task per seed | the `dense` task of the same seed |
+| `finetune` | GPU | one task per seed | the `qpm` task of the same seed; also runs the projection |
+
+Each seed writes to `<output_dir>/<name>/seed_<seed>/`. The code and the
+resolved config are frozen into a snapshot folder at submission, so you can
+keep editing while jobs run. Stages resume, so resubmitting only redoes what
+is missing.
+
+**Setup.** Copy the launcher template and fill in your cluster:
+
+```bash
+cp configs/slurm.example.yaml configs/slurm.yaml   # git-ignored: your cluster details stay local
+```
+
+`configs/slurm.yaml` holds:
+
+- the Python interpreter on the cluster (an environment with ProtoQPM's
+  dependencies; the jobs check them first);
+- the snapshot and log folders;
+- `set`, config overrides for this cluster, such as the output, cache, weights
+  and dataset paths. They apply after the config file and before `--set` on
+  the command line;
+- `gpu` and `cpu` resources: partition, gres, memory, CPUs, time, extra
+  `sbatch` options (e.g. `mail-user`) and setup lines (e.g. `module load …`, or
+  whatever makes your Gurobi license available). Without a `cpu` section the
+  whole pipeline runs in one GPU job per seed;
+- `stages`, optional per-stage resource overrides (e.g. a longer time limit for
+  `finetune`).
+
+**Run.** From the repository on the cluster's login node:
+
+```bash
+protoqpm submit configs/cub_uncropped.yaml --dry-run   # print the job scripts
+protoqpm submit configs/cub_uncropped.yaml             # submit
+protoqpm submit configs/cub.yaml --set experiment.seeds=[2847391]   # one seed only
 ```
 
 ## What a run produces

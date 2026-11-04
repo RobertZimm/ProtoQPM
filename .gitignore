@@ -8,3 +8,4 @@ runs/
 *.pth
 gurobi.log
 .venv/
+configs/slurm.yaml

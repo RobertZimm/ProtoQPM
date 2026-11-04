@@ -1,0 +1,39 @@
+# SLURM launcher for `protoqpm submit`. Copy this file to configs/slurm.yaml
+# (git-ignored, so your cluster details stay out of the repository) and fill in
+# your cluster. `protoqpm submit CONFIG` uses configs/slurm.yaml by default.
+
+python: /path/to/env/bin/python          # interpreter on the cluster, with ProtoQPM's dependencies
+snapshot_dir: ~/slurm/protoqpm           # frozen code + resolved config + job scripts, one folder per submission
+log_dir: ~/slurm/protoqpm/logs           # SLURM stdout / stderr
+
+# Config overrides for this cluster. They sit between the config file and the
+# command line: config file < set < --set on the command line.
+set:
+  - experiment.output_dir=~/protoqpm_runs
+  - data.cache_dir=~/protoqpm_features
+  - backbone.weights_dir=~/protoqpm_weights
+  - data.root=/data/CUB_200_2011       # default dataset location; pass --set data.root=... for others
+
+gpu:                                     # dense training, fine-tuning, projection, feature extraction
+  partition: gpu
+  gres: "gpu:1"
+  mem_gb: 32
+  cpus_per_task: 4
+  timeout_min: 180
+  additional_parameters:                 # any further sbatch option: --key=value
+    mail-user: you@example.org
+    mail-type: FAIL
+  setup: []                              # shell lines run first, e.g. "module load cuda"
+
+cpu:                                     # optional: the QP stage (Gurobi) on CPU nodes; omit to run it on the GPU job
+  partition: cpu
+  mem_gb: 32
+  cpus_per_task: 4
+  timeout_min: 360
+  additional_parameters:
+    mail-user: you@example.org
+    mail-type: FAIL
+  setup: []                              # e.g. the line that makes your Gurobi license available
+
+stages:                                  # optional per-stage overrides of gpu / cpu
+  finetune: {timeout_min: 720}           # keys: extract, dense, qpm, finetune (+ projection), train

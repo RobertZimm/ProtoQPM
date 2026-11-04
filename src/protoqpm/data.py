@@ -182,12 +182,26 @@ def cache_dir(cfg: Config, train: bool) -> Path:
 
 
 def build_cache(cfg: Config, train: bool, device: torch.device, backbone=None) -> Path:
-    """Extract and cache the backbone tokens of one split (no-op if cached)."""
+    """Extract and cache the backbone tokens of one split (no-op if cached).
+
+    A file lock makes concurrent runs on the same cache (e.g. several seeds on a
+    cluster) wait for the one that extracts instead of writing the same files.
+    """
+    import fcntl
+
     out = cache_dir(cfg, train)
     if (out / "meta.json").is_file():
         return out
-    split = load_split(cfg, train)
     out.mkdir(parents=True, exist_ok=True)
+    with open(out / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if (out / "meta.json").is_file():  # another process finished while we waited
+            return out
+        return _extract(cfg, train, device, backbone, out)
+
+
+def _extract(cfg: Config, train: bool, device: torch.device, backbone, out: Path) -> Path:
+    split = load_split(cfg, train)
     if backbone is None:
         backbone = config_backbone(cfg, device)
     loader = DataLoader(ImageDataset(split, config_transform(cfg)),

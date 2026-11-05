@@ -35,11 +35,12 @@ def test_submit_split_stages(tmp_path, monkeypatch):
     bin_dir, log = _fake_sbatch(tmp_path)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     ids = submit(ROOT / "configs/cub_uncropped.yaml", _launcher(tmp_path), ["experiment.seeds=[1, 2, 3]"])
-    assert ids == ["1001", "1002", "1003", "1004"]
+    assert ids == ["1001", "1002", "1003", "1004", "1005"]
     calls = log.read_text().splitlines()
     assert "--dependency" not in calls[0]
     assert "--dependency=afterok:1001" in calls[1]
     assert "--dependency=aftercorr:1002" in calls[2] and "--dependency=aftercorr:1003" in calls[3]
+    assert "--dependency=aftercorr:1004" in calls[4]
     snap = next((tmp_path / "snap").iterdir())
     assert (snap / "code/protoqpm/train.py").is_file() and (snap / "config.yaml").is_file()
     cfg = yaml.safe_load((snap / "config.yaml").read_text())
@@ -49,11 +50,12 @@ def test_submit_split_stages(tmp_path, monkeypatch):
     assert "SEEDS=(1 2 3)" in qpm and "--stages qpm" in qpm
     finetune = (snap / "3_pq_cub_uncropped_finetune.sbatch").read_text()
     assert "#SBATCH --time=720" in finetune and "--stages finetune,projection" in finetune
+    assert "--stages metrics" in (snap / "4_pq_cub_uncropped_metrics.sbatch").read_text()
 
 
 def test_submit_without_cpu_runs_one_train_job(tmp_path, capsys):
     submit(ROOT / "configs/cub_uncropped.yaml", _launcher(tmp_path, cpu=False), dry_run=True)
     out = capsys.readouterr().out
-    assert "pq_cub_uncropped_train" in out and "--stages dense,qpm,finetune,projection" in out
+    assert "pq_cub_uncropped_train" in out and "--stages dense,qpm,finetune,projection,metrics" in out
     assert "SEEDS=(2847391 6190452 3748291 9182736 5647382)" in out
     assert not (tmp_path / "snap").exists()

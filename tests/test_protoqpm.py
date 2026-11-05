@@ -157,8 +157,14 @@ def test_full_pipeline(tmp_path):
     ])
     _write_fake_cache(cfg, True, 12)
     _write_fake_cache(cfg, False, 4)
+    from protoqpm.evaluate import reference_config
+    _write_fake_cache(reference_config(cfg), True, 12, n_tokens=10, dim=8)
+    (tmp_path / "images.txt").write_text("")
+    (tmp_path / "attributes").mkdir()
+    (tmp_path / "attributes/class_attribute_labels_continuous.txt").write_text(
+        "\n".join(" ".join(str(v) for v in row) for row in np.random.RandomState(0).rand(3, 5)))
     results = run(cfg)
-    for key in ("dense_test_acc", "finetune_test_acc", "final_test_acc", "qpm"):
+    for key in ("dense_test_acc", "finetune_test_acc", "final_test_acc", "qpm", "metrics"):
         assert key in results
     run_dir = cfg.run_dir
     for name in ("config.yaml", "Trained_DenseModel.pth", "Results_DenseModel.json", "training_logs_dense.csv",
@@ -166,12 +172,14 @@ def test_full_pipeline(tmp_path):
                  "ft/qpm_constants_saved/qpm_stats.pt", "ft/qpm_sol.json",
                  "ft/qpm_4_2_FinetunedModel.pth", "ft/Results_qpm_4_2_FinetunedModel.json",
                  "ft/training_logs_finetune.csv", "ft/projection/prototype_info.json",
-                 "ft/projection/Results_qpm_4_2_FinetunedModel_knn.json"):
+                 "ft/projection/Results_qpm_4_2_FinetunedModel_knn.json", "metrics.json"):
         assert (run_dir / name).is_file(), name
     model, ckpt = load_checkpoint(run_dir / "ft/projection/models/qpm_4_2_FinetunedModel_knn.pth")
     assert model.is_sparse and len(model.selection) == 4
     assert (model.classifier.weight.sum(1) == 2).all()
     assert ckpt["projected"] and len(ckpt["prototypes"]) == 8
+    assert set(results["metrics"]) == {"finetune", "projection"}
+    assert "simulability" in results["metrics"]["projection"]
     # resuming does not redo anything
     assert run(cfg)["final_test_acc"] == results["final_test_acc"]
 

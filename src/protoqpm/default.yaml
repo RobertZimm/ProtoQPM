@@ -100,3 +100,14 @@ projection:                   # stage 4: replace every prototype by its most sim
 eval:
   batch_size: 64
   every_n_epochs: 5           # test accuracy during training (the last epoch is always tested)
+
+metrics:                      # stage 5: the paper's interpretability metrics (see README)
+  batch_size: 100
+  sid_ks: [5, 7, 10]          # SD@k / SID@k; a k above the prototypes per class is dropped
+  simulability: true          # needs the reference backbone below (DINOv3 weights are a manual download)
+  simulability_bps: 100       # each prototype is scored on 1 % (100 basis points) of all train patches
+  reference_arch: dinov3
+  reference_model_type: base  # DINOv3 ViT-B/16
+  reference_weights: ""       # empty: <backbone.weights_dir>/<arch>/<default file>
+  cka_cosine: false           # also the cosine-kernel CKA (used for ImageNet in the paper)
+  train_subsample: 50000      # train splits larger than this (ImageNet) use a seeded subset for the metrics

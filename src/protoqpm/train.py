@@ -33,7 +33,7 @@ from .model import ProtoQPM
 
 log = logging.getLogger(__name__)
 
-STAGES = ("dense", "qpm", "finetune", "projection")
+STAGES = ("dense", "qpm", "finetune", "projection", "metrics")
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +83,7 @@ def run_paths(cfg: Config) -> dict[str, Path]:
         <run_dir>/ft/projection/prototype_info.json
         <run_dir>/ft/projection/models/<file_ext>_knn.pth      <- final model
         <run_dir>/ft/projection/Results_<file_ext>_knn.json
+        <run_dir>/metrics.json                                         <- interpretability metrics
     """
     run, ext = cfg.run_dir, file_ext(cfg)
     ft = run / "ft"
@@ -104,6 +105,7 @@ def run_paths(cfg: Config) -> dict[str, Path]:
         "prototype_info": proj / "prototype_info.json",
         "projection": proj / "models" / f"{ext}_knn.pth",
         "projection_results": proj / f"Results_{ext}_knn.json",
+        "metrics": run / "metrics.json",
         "summary": run / "results.json",
     }
 
@@ -434,6 +436,18 @@ def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> d
         save_checkpoint(paths["projection"], model, cfg, train, projected=True, prototypes=info)
         _write_json(paths["projection_results"], {"accuracy": acc})
         results["projection_test_acc"] = acc
+        save_results()
+    # 5. interpretability metrics of the finetuned and the projected model -> metrics.json
+    if todo("metrics"):
+        from .evaluate import stage_metrics
+        need("finetune")
+        models = {"finetune": load_checkpoint(paths["finetune"])[0]}
+        if cfg.projection.use_projection:
+            need("projection")
+            models["projection"] = load_checkpoint(paths["projection"])[0]
+        values = stage_metrics(cfg, models, train, test, device)
+        _write_json(paths["metrics"], values)
+        results["metrics"] = values
         save_results()
     if "projection" in stages or not cfg.projection.use_projection:
         final = final_model_path(cfg)

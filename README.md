@@ -38,6 +38,7 @@ has on its own (greyed on the other's row) is what tells them apart.</sub>
 - [Configuration](#configuration)
 - [Command line](#command-line)
 - [Python API](#python-api)
+- [Interpretability metrics](#interpretability-metrics)
 - [Running on a SLURM cluster](#running-on-a-slurm-cluster)
 - [What a run produces](#what-a-run-produces)
 - [Practical notes](#practical-notes)
@@ -78,8 +79,9 @@ temperature τ was chosen for cosine similarity, so retune
 `finetune.pg_temperature` for `log_l2` or `rbf`.
 
 Training follows the paper's pipeline (dense training, quadratic-program
-selection, fine-tuning, projection). Each stage saves its result, so an
-interrupted run resumes where it stopped:
+selection, fine-tuning, projection), followed by the paper's interpretability
+metrics. Each stage saves its result, so an interrupted run resumes where it
+stopped:
 
 | Stage | What happens | Trains | Output |
 | --- | --- | --- | --- |
@@ -87,6 +89,7 @@ interrupted run resumes where it stopped:
 | 2. `qpm` | Scores all prototypes on the training set, builds the prototype–class correlation matrix **A** and the prototype–prototype similarity matrix **R**, and solves the quadratic program with Gurobi: select N\*<sub>prot</sub> prototypes and assign N<sup>c</sup><sub>prot</sub> of them to every class, trading off class–prototype correlation against similarity between the selected prototypes. | – | `ft/qpm_constants_saved/{sel,weight,qpm_stats,A,R}.pt` |
 | 3. `finetune` | The BLDD layer is now fixed: binary weights over prototype scores standardised with frozen training-set statistics, with no dropout. The adapter and prototypes are fine-tuned with L = L<sub>CE</sub> + λ<sub>PG</sub> L<sub>PG</sub> + λ<sub>CoFS</sub> L<sub>CoFS</sub>. The **prototype grounding** loss L<sub>PG</sub> pulls the ⌈κ N\*<sub>prot</sub>⌉ hardest-to-ground selected prototypes towards their most similar patch in the current batch (soft maximum with temperature τ). **CoFS** (Conservation of Feature Similarity) keeps the adapter's patch-to-patch similarity structure close to the backbone's, S(ℱ) ≈ S(𝒵). | adapter, prototypes | `ft/qpm_<N*>_<Nc>_FinetunedModel.pth` |
 | 4. `projection` | Every prototype is replaced by its most similar patch over the whole training set, so each prototype *is* an actual image region. | – | `ft/projection/models/qpm_…_FinetunedModel_knn.pth`, `ft/projection/prototype_info.json` |
+| 5. `metrics` | The paper's interpretability metrics (class independence, structural grounding, LCKA, Simulability, spatial diversity) for the finetuned and the projected model; see [Interpretability metrics](#interpretability-metrics). | – | `metrics.json` |
 
 <p align="center">
   <img src="docs/figures/cofs_selfsim.png" alt="Nearest patches in backbone and adapter space for ProtoQPM and DINO-QPM" width="100%">
@@ -430,6 +433,14 @@ run documents itself.
 | | `batch_size` | `64` | |
 | `eval` | `batch_size` | `64` | |
 | | `every_n_epochs` | `5` | Test accuracy cadence during training (last epoch always) |
+| `metrics` | `batch_size` | `100` | Batch size of the metric passes |
+| | `sid_ks` | `[5, 7, 10]` | k of SD@k / SID@k; a k above the prototypes per class is dropped |
+| | `simulability` | `true` | Compute Simulability (needs the reference backbone's weights) |
+| | `simulability_bps` | `100` | Basis points of all train patches each prototype is scored on (100 = 1 %) |
+| | `reference_arch`, `reference_model_type` | `dinov3`, `base` | Simulability's reference backbone (DINOv3 ViT-B/16) |
+| | `reference_weights` | `""` | Its weights file; empty = `<backbone.weights_dir>/<arch>/<default file>` |
+| | `cka_cosine` | `false` | Also the cosine-kernel CKA (the paper's ImageNet-1k column) |
+| | `train_subsample` | `50000` | Train splits above this size (ImageNet-1k) use a seeded random subset |
 
 Keys with a fixed set of values are checked when the config is loaded. The
 defaults are the settings of the paper at its (N\*<sub>prot</sub> = 200,
@@ -497,6 +508,38 @@ out = model(tokens)            # tokens: (B, N + 1, D), e.g. (B, 257, 768) = 256
 out.logits, out.scores, out.maps, out.embeddings
 ```
 
+## Interpretability metrics
+
+The `metrics` stage computes the paper's interpretability metrics for the
+finetuned and the projected model and writes them to `metrics.json` (and to
+`results.json` under `metrics`), as `{"finetune": {...}, "projection": {...}}`.
+Values are stored on a 0–1 scale; the paper prints them ×100, averaged over the
+seeds. The implementations are ports of the research evaluation code and give
+identical values on identical inputs.
+
+| Key | Paper | Split | What it measures |
+| --- | --- | --- | --- |
+| `class_independence`, `class_independence_min` | CI (mean, per-prototype minimum in parentheses) | train | Per selected prototype, the share of its (min-shifted) pooled activation that falls on its most activated class; CI = 1 − that share. A single-class detector scores 0. Also stored: the entropy variants `class_independence_entropy[_min]`. |
+| `structural_grounding` | SG (CUB only) | – | Class similarity implied by the binary class–prototype assignment (cosine of its rows), summed over the 25 most similar class pairs according to CUB's attribute annotations, relative to their annotated similarity. Needs `attributes/class_attribute_labels_continuous.txt` in the CUB folder. |
+| `linear_cka` (`cosine_cka`) | LCKA | train | Exact linear CKA between the frozen backbone's patch tokens 𝒵 and the adapter's patch embeddings ℱ over all train patches (cosine kernel: on L2-normalised rows). The same for the finetuned and projected model, since projection only moves the prototypes. |
+| `simulability` (`_min`, `_max`) | Simul. | train | Per selected prototype: its raw cosine activation over all train patches is ranked, 1 % of the patches are taken (a third each from the top, the bottom and the middle), and the Spearman correlation between these activations and the reference backbone's (DINOv3 ViT-B/16) similarity of the same patches to the most activating one is the prototype's score; the key is the mean over prototypes. |
+| `sid_max@k`, `sid_avg@k` | SD@k (appendix), SID@k | test | Per test image, the k prototypes of its ground-truth class: SD@k is the fraction of them peaking on distinct patches, SID@k the cross-prototype maximum of their softmax-normalised maps. |
+
+Simulability needs the reference backbone's tokens of the train split. They are
+extracted with the model's own preprocessing into the feature cache on first
+use (shared by all seeds), from the DINOv3 ViT-B/16 weights, which are a manual
+download (see [Backbones and their weights](#backbones-and-their-weights)).
+The reference's 14 × 14 patch grid is mapped onto the model's 16 × 16 grid by
+nearest index. Without those weights, set `metrics.simulability=false`.
+
+Memory: Simulability holds the adapter embeddings and the reference tokens of
+all train patches in RAM (fp16; about 4 GB for CUB, plus a 3 GB fp32 copy
+while scoring). To compute the metrics for a run that is already trained:
+
+```bash
+protoqpm train configs/cub.yaml --stages metrics
+```
+
 ## Running on a SLURM cluster
 
 `protoqpm submit` runs a config over all seeds in `experiment.seeds` (by
@@ -509,6 +552,7 @@ this:
 | `dense` | GPU | one task per seed | `extract` |
 | `qpm` | CPU (Gurobi) | one task per seed | the `dense` task of the same seed |
 | `finetune` | GPU | one task per seed | the `qpm` task of the same seed; also runs the projection |
+| `metrics` | GPU | one task per seed | the `finetune` task of the same seed |
 
 Each seed writes to `<output_dir>/<name>/seed_<seed>/`. The code and the
 resolved config are frozen into a snapshot folder at submission, so you can
@@ -564,7 +608,8 @@ runs/<name>/
       models/qpm_200_6_FinetunedModel_knn.pth stage 4: final model, the one to use
       Results_qpm_200_6_FinetunedModel_knn.json
       prototype_info.json                     per prototype: source image, patch row/col, similarity, selected?
-  results.json                                summary: accuracy after each stage, QP statistics, timings
+  metrics.json                                stage 5: interpretability metrics of the finetuned and projected model
+  results.json                                summary: accuracy after each stage, QP statistics, timings, metrics
 ```
 
 Every `*.pth` model is self-contained: it holds the config, class names and

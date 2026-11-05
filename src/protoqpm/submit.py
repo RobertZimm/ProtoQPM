@@ -9,8 +9,9 @@ with one array task per seed in ``experiment.seeds``. Every task writes to
     dense     (GPU, array)             after extract
     qpm       (CPU, array)             after the dense task of the same seed
     finetune  (GPU, array)             after the qpm task of the same seed; also runs projection
+    metrics   (GPU, array)             after the finetune task of the same seed: interpretability metrics
 
-Without a ``cpu`` section in the launcher, dense, qpm, finetune and projection
+Without a ``cpu`` section in the launcher, dense, qpm, finetune, projection and metrics
 run together in one GPU array job. Stages are resumable, so resubmitting a run
 only redoes what is missing.
 
@@ -34,7 +35,7 @@ Launcher file (all keys optional except ``gpu.partition``)::
       mem_gb: 32
       cpus_per_task: 8
     stages:                               # optional per-stage overrides of gpu / cpu resources
-      finetune: {timeout_min: 720}        # keys: extract, dense, qpm, finetune (finetune + projection), train
+      finetune: {timeout_min: 720}        # keys: extract, dense, qpm, finetune (finetune + projection), metrics, train
 """
 from __future__ import annotations
 
@@ -134,7 +135,7 @@ def build_jobs(config: str | Path, launcher: dict, overrides: list[str], snapsho
                                    [f'"$PY" -m protoqpm.cli extract {shlex.quote(str(cfg_file))}'], python, snapshot)}]
     if cpu:
         for stage, base, stages in (("dense", gpu, "dense"), ("qpm", cpu, "qpm"),
-                                    ("finetune", gpu, "finetune,projection")):
+                                    ("finetune", gpu, "finetune,projection"), ("metrics", gpu, "metrics")):
             jobs.append({"name": f"pq_{tag}_{stage}", "after": len(jobs) - 1,
                          "corr": stage != "dense",  # per seed: task i waits for task i of the previous stage
                          "script": _job_script(f"pq_{tag}_{stage}", res(stage, base), log_dir, array,
@@ -142,7 +143,7 @@ def build_jobs(config: str | Path, launcher: dict, overrides: list[str], snapsho
     else:
         jobs.append({"name": f"pq_{tag}_train", "after": 0, "corr": False,
                      "script": _job_script(f"pq_{tag}_train", res("train", gpu), log_dir, array,
-                                           train("dense,qpm,finetune,projection"), python, snapshot)})
+                                           train("dense,qpm,finetune,projection,metrics"), python, snapshot)})
     return jobs, cfg, overrides
 
 

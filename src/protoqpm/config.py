@@ -118,6 +118,19 @@ class EvalConfig:
 
 
 @dataclass
+class MetricsConfig:
+    batch_size: int = 100               # batch size of the metric passes (as in the research evaluation)
+    sid_ks: list[int] = field(default_factory=lambda: [5, 7, 10])
+    simulability: bool = True
+    simulability_bps: int = 100         # basis points of all train patches each prototype is scored on
+    reference_arch: str = "dinov3"      # independent reference backbone of Simulability
+    reference_model_type: str = "base"
+    reference_weights: str = ""
+    cka_cosine: bool = False            # also the cosine-kernel CKA (the paper's ImageNet column)
+    train_subsample: int = 50000        # larger train splits (ImageNet) use a seeded random subset of this size
+
+
+@dataclass
 class Config:
     experiment: ExperimentConfig = field(default_factory=ExperimentConfig)
     data: DataConfig = field(default_factory=DataConfig)
@@ -128,6 +141,7 @@ class Config:
     finetune: FinetuneConfig = field(default_factory=FinetuneConfig)
     projection: ProjectionConfig = field(default_factory=ProjectionConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
+    metrics: MetricsConfig = field(default_factory=MetricsConfig)
 
     @property
     def run_dir(self) -> Path:

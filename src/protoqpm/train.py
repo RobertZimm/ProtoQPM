@@ -377,7 +377,12 @@ def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> d
         _write_json(summary_path, results)
 
     def todo(stage: str) -> bool:
-        return stage in stages and (force or not paths[stage].is_file())
+        if stage not in stages:
+            return False
+        if not force and paths[stage].is_file():
+            log.info("Stage '%s' already done (%s exists), skipping.", stage, paths[stage])
+            return False
+        return True
 
     def need(stage: str) -> None:
         if not paths[stage].is_file():

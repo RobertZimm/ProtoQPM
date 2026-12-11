@@ -15,8 +15,10 @@ in the parent folders, and writes a
 self-contained ProtoQPM checkpoint that ``protoqpm evaluate`` / ``predict`` /
 :func:`protoqpm.load_checkpoint` accept.
 
-    protoqpm convert /bigwork/.../ft/projection/models/qpm_200_6_FinetunedModel_knn.pth \\
+    protoqpm convert /path/to/run/ft/projection/models/qpm_200_6_FinetunedModel_knn.pth \\
         cub_dinov2.pth --set data.root=/data/CUB_200_2011
+
+An output name ending in ``.safetensors`` writes that format instead of ``.pth``.
 
 Only the ProtoQPM head is supported (linear MLP adapter + prototype layer + dense
 or QPM classifier); anything else is refused with the offending config key.
@@ -265,6 +267,27 @@ def convert_state_dict(state: dict[str, torch.Tensor], rcfg: dict, qpm_dir: Path
 # Entry point
 # ---------------------------------------------------------------------------
 
+def _prototype_sources(legacy_info: dict, selected: set[int] | None) -> list[dict]:
+    """The legacy ``prototype_info.json`` in the form of ``train.prototype_info``.
+
+    The image is kept relative to the dataset, as ``<class folder>/<file name>``:
+    the absolute path of the machine the model was trained on is of no use elsewhere."""
+    sources = []
+    for key in sorted(legacy_info, key=int):
+        entry, p = legacy_info[key], int(key)
+        location = entry.get("spatial_location") or {}
+        sources.append({
+            "prototype": p,
+            "selected": selected is None or p in selected,
+            "image": "/".join(Path(entry["img_path"]).parts[-2:]),
+            "box": None,
+            "patch_index": entry.get("spatial_idx"),
+            "patch_row": location.get("h"),
+            "patch_col": location.get("w"),
+        })
+    return sources
+
+
 def _class_names(cfg: Config, n_classes: int) -> list[str]:
     if cfg.data.root:
         from .data import load_split
@@ -311,21 +334,26 @@ def convert(legacy_path: str | Path, out_path: str | Path, overrides: list[str] 
 
     projected = "projection" in model_path.parts
     info_path = _search_up(model_path, "prototype_info.json", levels=2) if projected else None
-    legacy_info = json.loads(info_path.read_text()) if info_path else None
+    selected = set(sparse["selection"].tolist()) if sparse else None
+    prototypes = _prototype_sources(json.loads(info_path.read_text()), selected) if info_path else None
     if projected:
         model.prototypes.requires_grad_(False)
     out_path = Path(out_path).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({
+    ckpt = {
         "format": "protoqpm-1",
         "config": cfg.to_dict(),
         "class_names": _class_names(cfg, n_classes),
         "in_dim": in_dim,
         "state_dict": model.state_dict(),
         "projected": projected,
-        "prototypes": None,
-        "converted_from": str(model_path),
-        "legacy_prototype_info": legacy_info,
-    }, out_path)
+        "prototypes": prototypes,
+        "converted_from": model_path.name,
+    }
+    if out_path.suffix == ".safetensors":
+        from .hub import save_safetensors
+        save_safetensors(ckpt, out_path)
+    else:
+        torch.save(ckpt, out_path)
     log.info("Converted %s (%s, %d classes) -> %s", model_path, "QPM" if sparse else "dense", n_classes, out_path)
     return out_path

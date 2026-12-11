@@ -334,9 +334,17 @@ def save_checkpoint(path: Path, model: ProtoQPM, cfg: Config, train: TokenDatase
 
 
 def load_checkpoint(path: str | Path, map_location="cpu") -> tuple[ProtoQPM, dict]:
-    """Rebuild a model from any ProtoQPM checkpoint (dense, finetuned or final)."""
+    """Rebuild a model from any ProtoQPM checkpoint (dense, finetuned or final).
+
+    ``path`` is a ``.pth`` or ``.safetensors`` file, or the name of a released
+    model (``cub/200_6/seed_2847391``), which is downloaded on first use."""
+    from . import hub
     from .config import from_dict
-    ckpt = torch.load(path, map_location=map_location, weights_only=False)
+    path = hub.resolve(path)
+    if path.suffix == ".safetensors":
+        ckpt = hub.load_safetensors(path, map_location)
+    else:
+        ckpt = torch.load(path, map_location=map_location, weights_only=False)
     cfg = from_dict(ckpt["config"])
     model = build_model(cfg, len(ckpt["class_names"]), ckpt["in_dim"])
     state = ckpt["state_dict"]

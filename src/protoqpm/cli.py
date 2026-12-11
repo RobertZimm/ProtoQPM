@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_download)
 
     p = sub.add_parser("evaluate", help="test accuracy of a checkpoint")
-    p.add_argument("checkpoint")
+    p.add_argument("checkpoint", help=".pth / .safetensors file, or a released model name (cub/200_6/seed_2847391)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="SECTION.KEY=VALUE",
                    help="e.g. --set data.root=/new/path if the dataset moved")
     p.set_defaults(func=cmd_evaluate)
@@ -164,14 +164,14 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("convert", help="convert a checkpoint in the legacy format (bare state dict + config.yaml)")
     p.add_argument("legacy_model", help="legacy .pth (Trained_DenseModel.pth, *_FinetunedModel.pth, "
                                           "*_knn.pth) or a run folder")
-    p.add_argument("output", help="ProtoQPM checkpoint to write, e.g. cub_dinov2.pth")
+    p.add_argument("output", help="ProtoQPM checkpoint to write, e.g. cub_dinov2.pth (or .safetensors)")
     p.add_argument("--legacy-config", help="the run's config.yaml (default: searched above the model)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="SECTION.KEY=VALUE",
                    help="e.g. --set data.root=/data/CUB_200_2011 (real class names, needed for evaluate)")
     p.set_defaults(func=cmd_convert)
 
     p = sub.add_parser("predict", help="classify images and show the prototype evidence")
-    p.add_argument("checkpoint")
+    p.add_argument("checkpoint", help=".pth / .safetensors file, or a released model name (cub/200_6/seed_2847391)")
     p.add_argument("images", nargs="+")
     p.add_argument("--top-k", type=int, default=5)
     p.add_argument("--device", default="auto")

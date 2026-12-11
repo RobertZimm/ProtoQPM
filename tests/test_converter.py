@@ -107,3 +107,39 @@ def test_unsupported_models_are_refused():
     bad["sldd_mode"] = "qsenn"
     with pytest.raises(ValueError, match="sldd_mode"):
         check_supported(bad)
+
+
+def test_convert_to_safetensors(legacy_run, tmp_path):
+    """A .safetensors output loads to the same model and carries dataset-relative prototype sources."""
+    import json
+
+    import pytest
+
+    from protoqpm import hub
+    run, model, (sel, weight, mean, std) = legacy_run
+    info = {str(p): {"img_path": f"/somewhere/private/train/class_{p % C}/img_{p}.jpg", "spatial_idx": p,
+                     "spatial_location": {"h": p // 4, "w": p % 4}} for p in range(P)}
+    (run / "ft/projection/prototype_info.json").write_text(json.dumps(info))
+    x = torch.randn(2, 17, D)
+
+    pth = convert(run, tmp_path / "final.pth")
+    out = convert(run, tmp_path / "final.safetensors")
+    final, ckpt = load_checkpoint(out)
+    reference, ref_ckpt = load_checkpoint(pth)
+    assert final.is_sparse and ckpt["projected"]
+    assert torch.equal(final(x).logits, reference(x).logits)
+    assert {k: v for k, v in ckpt.items() if k != "state_dict"} == \
+        json.loads(json.dumps({k: v for k, v in ref_ckpt.items() if k != "state_dict"}))
+
+    sources = ckpt["prototypes"]
+    assert len(sources) == P and sources[3]["image"] == f"class_{3 % C}/img_3.jpg"
+    assert sources[3]["patch_row"] == 0 and sources[3]["patch_col"] == 3
+    assert [s["selected"] for s in sources] == [p in set(sel.tolist()) for p in range(P)]
+    assert "private" not in json.dumps({k: v for k, v in ckpt.items() if k != "state_dict"})
+
+    again = hub.export(pth, tmp_path / "exported.safetensors")
+    assert torch.equal(load_checkpoint(again)[0](x).logits, reference(x).logits)
+
+    assert hub.is_released_name("cub/200_6/seed_2847391") and not hub.is_released_name("runs/cub/final.pth")
+    with pytest.raises(FileNotFoundError):
+        load_checkpoint(tmp_path / "missing.pth")

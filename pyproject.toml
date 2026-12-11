@@ -21,13 +21,15 @@ dependencies = [
     "scipy>=1.10",                  # gurobipy matrix API
     "networkx>=3.0",
     "pyyaml>=6.0",
+    "safetensors>=0.4",
 ]
 
 [project.optional-dependencies]
 siglip = ["transformers>=4.49"]                       # arch = "siglip2"
 dinotxt = ["ftfy", "regex"]                                      # dinov3 / dinotxt_large
+hub = ["huggingface_hub>=0.20"]                       # download the released models
 test = ["pytest>=7"]
-all = ["protoqpm[siglip,dinotxt,test]"]
+all = ["protoqpm[siglip,dinotxt,hub,test]"]
 
 [project.scripts]
 protoqpm = "protoqpm.cli:main"

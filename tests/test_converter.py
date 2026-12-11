@@ -140,6 +140,8 @@ def test_convert_to_safetensors(legacy_run, tmp_path):
     again = hub.export(pth, tmp_path / "exported.safetensors")
     assert torch.equal(load_checkpoint(again)[0](x).logits, reference(x).logits)
 
-    assert hub.is_released_name("cub/200_6/seed_2847391") and not hub.is_released_name("runs/cub/final.pth")
+    assert hub.is_released_name("dinov2_base_reg/cub/200_6/seed_2847391")
+    assert hub.is_released_name("siglip2_base/cub_uncropped/200_6/seed_2847391/finetune")
+    assert not hub.is_released_name("runs/cub/final.pth") and not hub.is_released_name("cub/200_6/seed_2847391")
     with pytest.raises(FileNotFoundError):
         load_checkpoint(tmp_path / "missing.pth")

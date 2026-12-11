@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_download)
 
     p = sub.add_parser("evaluate", help="test accuracy of a checkpoint")
-    p.add_argument("checkpoint", help=".pth / .safetensors file, or a released model name (cub/200_6/seed_2847391)")
+    p.add_argument("checkpoint", help=".pth / .safetensors file, or a released model name (dinov2_base_reg/cub/200_6/seed_2847391)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="SECTION.KEY=VALUE",
                    help="e.g. --set data.root=/new/path if the dataset moved")
     p.set_defaults(func=cmd_evaluate)
@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_convert)
 
     p = sub.add_parser("predict", help="classify images and show the prototype evidence")
-    p.add_argument("checkpoint", help=".pth / .safetensors file, or a released model name (cub/200_6/seed_2847391)")
+    p.add_argument("checkpoint", help=".pth / .safetensors file, or a released model name (dinov2_base_reg/cub/200_6/seed_2847391)")
     p.add_argument("images", nargs="+")
     p.add_argument("--top-k", type=int, default=5)
     p.add_argument("--device", default="auto")

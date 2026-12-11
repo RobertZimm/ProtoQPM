@@ -625,36 +625,42 @@ weights, including the selection and assignment, so you can load it with
 
 ## Pretrained models
 
-The models behind the two ProtoQPM rows of Table 1 of the paper are on the
-Hugging Face Hub, [zimmerro/ProtoQPM](https://huggingface.co/zimmerro/ProtoQPM):
-DINOv2 ViT-B/14 with registers, five datasets, two prototype budgets, 5 seeds
-(3 on ImageNet-1k). Each is addressed by `<dataset>/<budget>/seed_<seed>`:
+The ProtoQPM models of the paper are on the Hugging Face Hub,
+[zimmerro/ProtoQPM](https://huggingface.co/zimmerro/ProtoQPM): the main results
+(DINOv2-B/14, five datasets, two prototype budgets), the other backbones of the
+backbone comparison, and the models trained on uncropped CUB images. Each is
+addressed by `<backbone>/<dataset>/<budget>/seed_<seed>`:
 
 | | |
 |---|---|
-| `<dataset>` | `cub`, `cars`, `dogs`, `aircraft`, `imagenet` |
-| `<budget>` | `100_5` (100 prototypes, 5 per class) or `200_6` (200 prototypes, 6 per class) |
+| `<backbone>` | `dinov2_base_reg`, `dinov2_small_reg`, `dinov2_large_reg`, `dinov3_base`, `siglip2_base`, `ijepa_h14_in1k` |
+| `<dataset>` | `cub`, `cub_uncropped`, `cars`, `dogs`, `aircraft`, and for `dinov2_base_reg` also `imagenet` |
+| `<budget>` | `200_6` (200 prototypes, 6 per class), and for `dinov2_base_reg` also `100_5` (not for `cub_uncropped`) |
 | `<seed>` | `2847391`, `6190452`, `3748291`, and except on ImageNet-1k `9182736`, `5647382` |
+
+The name alone is the final model, with every prototype projected onto a
+training patch. Appending `/finetune` gives the fine-tuned model before
+projection (the paper's "unprojected" ProtoQPM).
 
 Such a name works wherever a checkpoint is expected and is downloaded on first
 use (needs `pip install -e '.[hub]'`):
 
 ```bash
-protoqpm evaluate cub/200_6/seed_2847391 --set data.root=/data/CUB_200_2011
-protoqpm predict cub/200_6/seed_2847391 bird.jpg
+protoqpm evaluate dinov2_base_reg/cub/200_6/seed_2847391 --set data.root=/data/CUB_200_2011
+protoqpm predict dinov2_base_reg/cub/200_6/seed_2847391 bird.jpg
 ```
 
 ```python
-model, ckpt = protoqpm.load_pretrained("cub/200_6/seed_2847391")
-predictor = protoqpm.Predictor("cub/200_6/seed_2847391")
+model, ckpt = protoqpm.load_pretrained("dinov2_base_reg/cub/200_6/seed_2847391")
+predictor = protoqpm.Predictor("dinov3_base/cars/200_6/seed_2847391/finetune")
 ```
 
 The files are `.safetensors`: the weights of the ProtoQPM head, with the
 configuration, the class names and each prototype's training image and patch in
 the metadata. The model card on the Hub lists the accuracy of every model. The
-paper's CUB models saw images cropped to the bounding boxes beforehand; with the
-cropping of this repository their accuracy differs by a few tenths of a point
-(88.7 and 89.5 instead of 88.7 and 89.1 for the two budgets).
+paper's `cub` models saw images cropped to the bounding boxes beforehand; with
+the cropping of this repository their accuracy differs by a few tenths of a
+point, as the model card details.
 
 `protoqpm convert` writes the same format when the output name ends in
 `.safetensors`.

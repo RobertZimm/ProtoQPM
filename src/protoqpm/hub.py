@@ -4,9 +4,12 @@ A ``.safetensors`` checkpoint holds the same content as a ``.pth`` one, without
 pickle: the state dict as tensors, and everything else (config, class names,
 prototype sources, ...) as JSON in the file's metadata.
 
-The released models are addressed by name, ``<dataset>/<budget>/seed_<seed>``,
-e.g. ``cub/200_6/seed_2847391``. Wherever a checkpoint path is expected, such a
-name works too: it is downloaded from the Hugging Face Hub on first use.
+The released models are addressed by name,
+``<backbone>/<dataset>/<budget>/seed_<seed>``, e.g.
+``dinov2_base_reg/cub/200_6/seed_2847391`` for the final (projected) model and
+the same name with ``/finetune`` appended for the fine-tuned model before
+projection. Wherever a checkpoint path is expected, such a name works too: it
+is downloaded from the Hugging Face Hub on first use.
 """
 from __future__ import annotations
 
@@ -19,7 +22,8 @@ import torch
 HF_REPO = "zimmerro/ProtoQPM"
 FILE = "model.safetensors"
 _META_KEY = "protoqpm"
-_NAME = re.compile(r"^[a-z0-9_]+/\d+_\d+/seed_\d+$")
+_NAME = re.compile(r"^[a-z0-9_]+/[a-z0-9_]+/\d+_\d+/seed_\d+(/finetune)?$")
+_EXAMPLE = "dinov2_base_reg/cub/200_6/seed_2847391"
 
 
 def save_safetensors(ckpt: dict, path: str | Path) -> Path:
@@ -59,8 +63,8 @@ def is_released_name(name: str) -> bool:
 def download(name: str, repo: str = HF_REPO, cache_dir: str | Path | None = None) -> Path:
     """Fetch the released model ``name`` from the Hugging Face Hub; returns the local file."""
     if not is_released_name(name):
-        raise ValueError(f"'{name}' is not a released model name (<dataset>/<budget>/seed_<seed>, "
-                         f"e.g. cub/200_6/seed_2847391)")
+        raise ValueError(f"'{name}' is not a released model name "
+                         f"(<backbone>/<dataset>/<budget>/seed_<seed>[/finetune], e.g. {_EXAMPLE})")
     try:
         from huggingface_hub import hf_hub_download
     except ImportError as e:
@@ -76,4 +80,4 @@ def resolve(checkpoint: str | Path) -> Path:
     if is_released_name(str(checkpoint)):
         return download(str(checkpoint))
     raise FileNotFoundError(f"{checkpoint}: no such file, and not a released model name "
-                            f"(<dataset>/<budget>/seed_<seed>)")
+                            f"(<backbone>/<dataset>/<budget>/seed_<seed>[/finetune], e.g. {_EXAMPLE})")

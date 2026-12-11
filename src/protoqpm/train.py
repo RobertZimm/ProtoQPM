@@ -337,7 +337,7 @@ def load_checkpoint(path: str | Path, map_location="cpu") -> tuple[ProtoQPM, dic
     """Rebuild a model from any ProtoQPM checkpoint (dense, finetuned or final).
 
     ``path`` is a ``.pth`` or ``.safetensors`` file, or the name of a released
-    model (``cub/200_6/seed_2847391``), which is downloaded on first use."""
+    model (``dinov2_base_reg/cub/200_6/seed_2847391``), which is downloaded on first use."""
     from . import hub
     from .config import from_dict
     path = hub.resolve(path)

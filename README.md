@@ -45,6 +45,7 @@ has on its own (greyed on the other's row) is what tells them apart.</sub>
 - [Interpretability metrics](#interpretability-metrics)
 - [Running on a SLURM cluster](#running-on-a-slurm-cluster)
 - [What a run produces](#what-a-run-produces)
+- [Pretrained models](#pretrained-models)
 - [Practical notes](#practical-notes)
 - [Citation](#citation)
 - [License](#license)
@@ -621,6 +622,42 @@ runs/<name>/
 Every `*.pth` model is self-contained: it holds the config, class names and
 weights, including the selection and assignment, so you can load it with
 `load_checkpoint` without the run directory.
+
+## Pretrained models
+
+The models behind the two ProtoQPM rows of Table 1 of the paper are on the
+Hugging Face Hub, [zimmerro/ProtoQPM](https://huggingface.co/zimmerro/ProtoQPM):
+DINOv2 ViT-B/14 with registers, five datasets, two prototype budgets, 5 seeds
+(3 on ImageNet-1k). Each is addressed by `<dataset>/<budget>/seed_<seed>`:
+
+| | |
+|---|---|
+| `<dataset>` | `cub`, `cars`, `dogs`, `aircraft`, `imagenet` |
+| `<budget>` | `100_5` (100 prototypes, 5 per class) or `200_6` (200 prototypes, 6 per class) |
+| `<seed>` | `2847391`, `6190452`, `3748291`, and except on ImageNet-1k `9182736`, `5647382` |
+
+Such a name works wherever a checkpoint is expected and is downloaded on first
+use (needs `pip install -e '.[hub]'`):
+
+```bash
+protoqpm evaluate cub/200_6/seed_2847391 --set data.root=/data/CUB_200_2011
+protoqpm predict cub/200_6/seed_2847391 bird.jpg
+```
+
+```python
+model, ckpt = protoqpm.load_pretrained("cub/200_6/seed_2847391")
+predictor = protoqpm.Predictor("cub/200_6/seed_2847391")
+```
+
+The files are `.safetensors`: the weights of the ProtoQPM head, with the
+configuration, the class names and each prototype's training image and patch in
+the metadata. The model card on the Hub lists the accuracy of every model. The
+paper's CUB models saw images cropped to the bounding boxes beforehand; with the
+cropping of this repository their accuracy differs by a few tenths of a point
+(88.7 and 89.5 instead of 88.7 and 89.1 for the two budgets).
+
+`protoqpm convert` writes the same format when the output name ends in
+`.safetensors`.
 
 ## Practical notes
 

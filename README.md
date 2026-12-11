@@ -2,6 +2,10 @@
 
 **A globally interpretable, prototype-based image classifier on top of a strictly frozen vision foundation model (DINOv2 by default).**
 
+Official implementation of the AAAI-27 paper *ProtoQPM: General, Backbone-Aligned
+Prototypes for Globally Interpretable Image Classification* by Robert Zimmermann,
+Thomas Norrenbrock and Bodo Rosenhahn ([citation](#citation)).
+
 ProtoQPM learns prototypes in the feature space of a small MLP adapter on a
 frozen backbone. A quadratic program, as in the Quadratic Programming Enhanced
 Model (QPM), then selects a small set of N\*<sub>prot</sub> prototypes and
@@ -42,6 +46,8 @@ has on its own (greyed on the other's row) is what tells them apart.</sub>
 - [Running on a SLURM cluster](#running-on-a-slurm-cluster)
 - [What a run produces](#what-a-run-produces)
 - [Practical notes](#practical-notes)
+- [Citation](#citation)
+- [License](#license)
 
 ---
 
@@ -632,3 +638,22 @@ weights, including the selection and assignment, so you can load it with
   across Gurobi versions and thread counts.
 - **Tests.** `pytest` runs fast unit tests and a full tiny pipeline on synthetic
   features. The latter is skipped when no Gurobi license is available.
+
+## Citation
+
+If you use ProtoQPM in your research, please cite:
+
+```bibtex
+@inproceedings{zimmermann2027protoqpm,
+  title     = {{ProtoQPM}: General, Backbone-Aligned Prototypes for Globally Interpretable Image Classification},
+  author    = {Zimmermann, Robert and Norrenbrock, Thomas and Rosenhahn, Bodo},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
+  year      = {2027}
+}
+```
+
+## License
+
+ProtoQPM is released under the [MIT License](LICENSE). The backbone code under
+`src/protoqpm/upstream/` (DINO, DINOv2, DINOv3, I-JEPA) keeps the licenses of
+its original authors; each folder contains the respective license file.

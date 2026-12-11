@@ -1,10 +1,15 @@
 # ProtoQPM
 
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-models-yellow.svg)](https://huggingface.co/zimmerro/ProtoQPM)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 **A globally interpretable, prototype-based image classifier on top of a strictly frozen vision foundation model (DINOv2 by default).**
 
 Official implementation of the AAAI-27 paper *ProtoQPM: General, Backbone-Aligned
 Prototypes for Globally Interpretable Image Classification* by Robert Zimmermann,
 Thomas Norrenbrock and Bodo Rosenhahn ([citation](#citation)).
+The trained models of the paper are on the Hugging Face Hub:
+[zimmerro/ProtoQPM](https://huggingface.co/zimmerro/ProtoQPM) ([usage](#pretrained-models)).
 
 ProtoQPM learns prototypes in the feature space of a small MLP adapter on a
 frozen backbone. A quadratic program, as in the Quadratic Programming Enhanced

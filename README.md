@@ -1,5 +1,6 @@
 # ProtoQPM
 
+[![arXiv](https://img.shields.io/badge/arXiv-2612.18322-b31b1b.svg)](https://arxiv.org/abs/2612.18322)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-models-yellow.svg)](https://huggingface.co/zimmerro/ProtoQPM)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -7,7 +8,8 @@
 
 Official implementation of the AAAI-27 paper *ProtoQPM: General, Backbone-Aligned
 Prototypes for Globally Interpretable Image Classification* by Robert Zimmermann,
-Thomas Norrenbrock and Bodo Rosenhahn ([citation](#citation)).
+Thomas Norrenbrock and Bodo Rosenhahn ([citation](#citation)). The extended version
+with the appendix is on arXiv: [arXiv:2612.18322](https://arxiv.org/abs/2612.18322).
 The trained models of the paper are on the Hugging Face Hub:
 [zimmerro/ProtoQPM](https://huggingface.co/zimmerro/ProtoQPM) ([usage](#pretrained-models)).
 
@@ -696,7 +698,10 @@ If you use ProtoQPM in your research, please cite:
   title     = {{ProtoQPM}: General, Backbone-Aligned Prototypes for Globally Interpretable Image Classification},
   author    = {Zimmermann, Robert and Norrenbrock, Thomas and Rosenhahn, Bodo},
   booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
-  year      = {2027}
+  year      = {2027},
+  eprint    = {2612.18322},
+  archivePrefix = {arXiv},
+  url       = {https://arxiv.org/abs/2612.18322}
 }
 ```
 

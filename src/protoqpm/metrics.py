@@ -226,6 +226,34 @@ def grid_index_map(model_hw: tuple[int, int], ref_hw: tuple[int, int]) -> torch.
     return torch.tensor(idx, dtype=torch.long)
 
 
+def reference_rows(tokens: torch.Tensor, model_hw: tuple[int, int]) -> torch.Tensor:
+    """``(B, N_ref, D)`` reference patch tokens -> ``(B * H * W, D)`` rows on the model's
+    ``H x W`` patch grid (see :func:`grid_index_map`), L2-normalised in fp32, stored as fp16."""
+    side = math.isqrt(tokens.shape[1])
+    if side * side != tokens.shape[1]:
+        raise ValueError(f"Expected a square reference patch grid, got {tokens.shape[1]} patches")
+    index = grid_index_map(model_hw, (side, side)).to(tokens.device)
+    rows = torch.nn.functional.normalize(tokens[:, index].reshape(-1, tokens.shape[-1]).float(), dim=1)
+    return rows.half()
+
+
+def _simulability_scores(activations, reference: torch.Tensor, n: int) -> dict[str, float]:
+    """Mean, min and max of the per-unit scores; ``activations`` yields one ``(M,)`` vector per unit."""
+    scores = []
+    for act in activations:
+        selected = _split_from_order(torch.argsort(act), n)
+        ref_k = reference[selected].float()
+        act_k = act[selected]
+        anchor = ref_k[torch.argmax(act_k)].unsqueeze(0)
+        scores.append(spearman(act_k, (ref_k @ anchor.T).squeeze(1)))
+    t = torch.tensor(scores, dtype=torch.float32)
+    t = t[torch.isfinite(t)]
+    if t.numel() == 0:
+        t = torch.zeros(1)
+    return {"simulability": t.mean().item(), "simulability_min": t.min().item(),
+            "simulability_max": t.max().item()}
+
+
 def simulability(patches: torch.Tensor, prototypes: torch.Tensor, reference: torch.Tensor,
                  bps: int = 100) -> dict[str, float]:
     """Prototype Simulability (the paper's "max, no ReLU" variant at ``bps`` basis points).
@@ -241,17 +269,15 @@ def simulability(patches: torch.Tensor, prototypes: torch.Tensor, reference: tor
     patches_norm = torch.nn.functional.normalize(patches.float(), dim=1)
     protos_norm = torch.nn.functional.normalize(prototypes.detach().cpu().float(), dim=1)
     n = int(bps / 10000.0 * patches_norm.shape[0])
-    scores = []
-    for proto in protos_norm:
-        act = patches_norm @ proto
-        selected = _split_from_order(torch.argsort(act), n)
-        ref_k = reference[selected].float()
-        act_k = act[selected]
-        anchor = ref_k[torch.argmax(act_k)].unsqueeze(0)
-        scores.append(spearman(act_k, (ref_k @ anchor.T).squeeze(1)))
-    t = torch.tensor(scores, dtype=torch.float32)
-    t = t[torch.isfinite(t)]
-    if t.numel() == 0:
-        t = torch.zeros(1)
-    return {"simulability": t.mean().item(), "simulability_min": t.min().item(),
-            "simulability_max": t.max().item()}
+    return _simulability_scores((patches_norm @ proto for proto in protos_norm), reference, n)
+
+
+def feature_simulability(patches: torch.Tensor, channels, reference: torch.Tensor,
+                         bps: int = 100) -> dict[str, float]:
+    """Simulability of a model without prototype vectors (DINO-QPM, the linear probe,
+    ComFe's class-prototype scores): the units are the ``channels`` of ``patches``
+    (M, E), and a unit's activation on a patch is the raw value of its channel
+    (no rectification). Everything else is as in :func:`simulability`.
+    """
+    n = int(bps / 10000.0 * patches.shape[0])
+    return _simulability_scores((patches[:, int(c)].float() for c in channels), reference, n)

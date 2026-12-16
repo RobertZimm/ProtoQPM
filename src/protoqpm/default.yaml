@@ -24,7 +24,7 @@ data:
   normalization: "imagenet"   # imagenet: ImageNet statistics for every backbone
                               # backbone: the backbone's own pretraining statistics (differs only for siglip2)
                               # dataset_minmax: dataset_stats, then a per-image min-max rescaling to [0, 1];
-                              #   only for models trained on such inputs, not for training
+                              #   the preprocessing of the paper runs (set in configs/*.yaml)
   dataset_stats: "cub2011"    # dataset_minmax only: imagenet | cub2011 | traveling_birds | stanford_cars | fgvc_aircraft
   cache_dir: "~/.cache/protoqpm/features"   # frozen backbone tokens are cached here (fp16)
   num_workers: 4
@@ -65,6 +65,11 @@ model:
   # [Pooling] over the patches -> one score per prototype
   pooling_type: "max"         # max | avg | smooth_max (learnable Boltzmann soft maximum)
   init_method: "max"          # smooth_max only, initial alpha: max | avg | close_to_avg | soft_max | very_soft
+  # Prototype-free baselines (DINO-QPM, linear probe; see configs/dino_qpm_cub.yaml, configs/linear_probe_cub.yaml)
+  use_prototypes: true        # false: no prototype layer, the adapter channels are the features (N_f of them);
+                              #   the prototype, focus and pooling settings above are then unused
+  feature_vector: "patch_mean"   # use_prototypes = false only: patch_mean (mean of the adapted patch tokens)
+                              #   | global_token (the adapted global token: CLS, or the patch mean of a CLS-less backbone)
 
 dense:                        # stage 1: dense training, the BLDD layer is still an unrestricted linear layer
   epochs: 15
@@ -73,8 +78,14 @@ dense:                        # stage 1: dense training, the BLDD layer is still
   weight_decay: 0.0007
   dropout: 0.2                # dropout on the prototype-score vector before the dense decision layer
                               # (dense stage only: fine-tuning uses no dropout)
+  # Losses of the DINO-QPM baseline, on the features the decision layer reads; all off for ProtoQPM
+  fdl_weight: 0.0             # feature diversity loss of DINO-QPM / Q-SENN on the feature maps (0 disables)
+  l1_fm_weight: 0.0           # mean absolute value of the feature maps (0 disables)
+  l1_fv_weight: 0.0           # mean absolute value of the feature vector (0 disables)
+  l1_fv_norm_with_max: false  # divide each feature vector by its maximum before the L1
 
 qpm:                          # stage 2: [BLDD layer] quadratic-program selection and assignment (Gurobi)
+  use_qpm: true               # false: stop after the dense stage (linear probe), no qpm/finetune/projection
   n_prototypes_selected: 200  # N*_prot: prototypes the QP keeps
   n_prototypes_per_class: 6   # N^c_prot: prototypes assigned to every class
   standardise: true           # standardise the prototype scores with fixed training-set statistics
@@ -92,9 +103,14 @@ finetune:                     # stage 3: fine-tune adapter + prototypes under th
   pg_weight: 1.0              # λ_PG: prototype grounding loss (0 disables)
   pg_temperature: 0.3         # τ: softness of the per-prototype maximum over patches
   pg_worst_k_fraction: 0.1    # κ: the loss averages over the ⌈κ·N*_prot⌉ hardest-to-ground prototypes
+  # Losses of the DINO-QPM baseline, on the selected features; all off for ProtoQPM
+  fdl_weight: 0.0             # feature diversity loss of DINO-QPM / Q-SENN on the feature maps (0 disables)
+  l1_fm_weight: 0.0           # mean absolute value of the feature maps (0 disables)
+  l1_fv_weight: 0.0           # mean absolute value of the feature vector (0 disables)
+  l1_fv_norm_with_max: false  # divide each feature vector by its maximum before the L1
 
 projection:                   # stage 4: replace every prototype by its most similar training patch
-  use_projection: true
+  use_projection: true        # ignored without prototypes (model.use_prototypes = false)
   batch_size: 64
 
 eval:

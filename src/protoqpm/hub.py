@@ -10,6 +10,14 @@ The released models are addressed by name,
 the same name with ``/finetune`` appended for the fine-tuned model before
 projection. Wherever a checkpoint path is expected, such a name works too: it
 is downloaded from the Hugging Face Hub on first use.
+
+The baselines trained with this code live under ``baselines/`` in the same
+repository:
+
+* ``baselines/dino_qpm/<backbone>/<dataset>/<budget>/seed_<seed>``: the
+  fine-tuned DINO-QPM model (it has no projection), with ``/dense`` appended
+  its dense model before the QPM selection;
+* ``baselines/linear_probe/<backbone>/<dataset>/seed_<seed>``: the linear probe.
 """
 from __future__ import annotations
 
@@ -22,8 +30,14 @@ import torch
 HF_REPO = "zimmerro/ProtoQPM"
 FILE = "model.safetensors"
 _META_KEY = "protoqpm"
-_NAME = re.compile(r"^[a-z0-9_]+/[a-z0-9_]+/\d+_\d+/seed_\d+(/finetune)?$")
+_MODEL = r"[a-z0-9_]+/[a-z0-9_]+"  # <backbone>/<dataset>
+_NAME = re.compile(rf"^(?:{_MODEL}/\d+_\d+/seed_\d+(?:/finetune)?"
+                   rf"|baselines/dino_qpm/{_MODEL}/\d+_\d+/seed_\d+(?:/dense)?"
+                   rf"|baselines/linear_probe/{_MODEL}/seed_\d+)$")
 _EXAMPLE = "dinov2_base_reg/cub/200_6/seed_2847391"
+_FORMS = ("<backbone>/<dataset>/<budget>/seed_<seed>[/finetune], "
+          "baselines/dino_qpm/<backbone>/<dataset>/<budget>/seed_<seed>[/dense] or "
+          f"baselines/linear_probe/<backbone>/<dataset>/seed_<seed>, e.g. {_EXAMPLE}")
 
 
 def save_safetensors(ckpt: dict, path: str | Path) -> Path:
@@ -63,8 +77,7 @@ def is_released_name(name: str) -> bool:
 def download(name: str, repo: str = HF_REPO, cache_dir: str | Path | None = None) -> Path:
     """Fetch the released model ``name`` from the Hugging Face Hub; returns the local file."""
     if not is_released_name(name):
-        raise ValueError(f"'{name}' is not a released model name "
-                         f"(<backbone>/<dataset>/<budget>/seed_<seed>[/finetune], e.g. {_EXAMPLE})")
+        raise ValueError(f"'{name}' is not a released model name ({_FORMS})")
     try:
         from huggingface_hub import hf_hub_download
     except ImportError as e:
@@ -79,5 +92,4 @@ def resolve(checkpoint: str | Path) -> Path:
         return path
     if is_released_name(str(checkpoint)):
         return download(str(checkpoint))
-    raise FileNotFoundError(f"{checkpoint}: no such file, and not a released model name "
-                            f"(<backbone>/<dataset>/<budget>/seed_<seed>[/finetune], e.g. {_EXAMPLE})")
+    raise FileNotFoundError(f"{checkpoint}: no such file, and not a released model name ({_FORMS})")

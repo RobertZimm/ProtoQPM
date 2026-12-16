@@ -1,0 +1,28 @@
+# Evaluation of ProtoPNet on CUB2011 with DINOv2 ViT-B/14 with registers.
+# The model section is the fallback for checkpoints without meta.json or
+# config.json; what a run or a released checkpoint recorded takes precedence.
+
+dataset: CUB2011
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+  block_expansion:
+    enabled: true
+    n_splits: 3
+
+model:
+  num_classes: 200
+  prototype_shape: [1000, 128, 1, 1]
+  img_size: 224
+  prototype_activation_function: log
+  add_on_layers_type: regular
+
+data:
+  img_size: 224
+  test_dir: /path/to/cub200_cropped/test_cropped
+  normalization: dataset      # the paper's evaluation normalises with the dataset statistics
+  test_resize: square
+
+eval:
+  batch_size: 32

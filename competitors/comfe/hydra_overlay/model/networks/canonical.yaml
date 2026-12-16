@@ -1,0 +1,17 @@
+# Networks of ComFe with the shared frozen backbone from protoqpm.backbone in
+# place of ComFe's torch.hub DINOv2. The values are set by
+# competitors/comfe/train.py from the training config.
+
+networks:
+  backbone:
+    _target_: competitors.comfe.canonical_backbone.build_for_hydra
+    _partial_: True
+    arch: dinov2
+    model_type: base_reg
+    weights_dir: ""
+    weights: ""
+    img_size: 224
+
+  head_semi:
+    _target_: torch.nn.Identity
+    _partial_: True

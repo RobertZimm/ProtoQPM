@@ -1,0 +1,4 @@
+name:    ProtoPNet
+repo:    https://github.com/cfchen-duke/ProtoPNet
+commit:  81bf2b70cb60e4f36e25e8be386eb616b7459321
+licence: MIT (upstream LICENSE)

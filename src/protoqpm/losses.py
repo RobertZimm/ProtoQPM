@@ -1,4 +1,4 @@
-"""Finetuning losses."""
+"""Training losses: CoFS and prototype grounding (ProtoQPM), feature diversity and L1 (DINO-QPM)."""
 from __future__ import annotations
 
 import math
@@ -53,3 +53,36 @@ def prototype_grounding(embeddings: torch.Tensor, prototypes: torch.Tensor,
     closeness = temperature * torch.logsumexp(sim / temperature, dim=1)    # (K,)
     k = max(1, math.ceil(closeness.numel() * worst_k_fraction))
     return -torch.topk(closeness, k, largest=False).values.mean()
+
+
+def feature_diversity(maps: torch.Tensor, features: torch.Tensor, logits: torch.Tensor,
+                      weight: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+    """Feature diversity loss of Q-SENN / QPM / DINO-QPM: the features that matter for the
+    predicted class should localise on different patches.
+
+    Every map is softmaxed over the patches and scaled by its feature's value relative to
+    the sample's largest feature and by the feature's L2-normalised absolute weight for
+    the predicted class; the loss is minus the sum over the patches of the maximum over
+    the features, averaged over the batch.
+
+    maps: (B, K, N); features: (B, K) the feature vector as the classifier got it;
+    logits: (B, C); weight: (C, K) classifier weight.
+    """
+    relevant = weight.abs()[logits.argmax(dim=1)]                              # (B, K)
+    relevant = relevant / (relevant.norm(dim=1) + 1e-5)[:, None]
+    scale = features / features.max(dim=1).values.clamp(min=eps)[:, None]
+    scaled = torch.softmax(maps, dim=-1) * scale[..., None] * relevant[..., None]
+    return -scaled.amax(dim=1).sum() / maps.shape[0]
+
+
+def l1_feature_maps(maps: torch.Tensor) -> torch.Tensor:
+    """Mean absolute value of the feature maps ``(B, K, N)``."""
+    return maps.abs().mean()
+
+
+def l1_feature_vector(features: torch.Tensor, norm_with_max: bool = False, eps: float = 1e-10) -> torch.Tensor:
+    """Mean absolute value of the feature vectors ``(B, K)``, optionally after dividing
+    each vector by its maximum."""
+    if norm_with_max:
+        features = features / features.max(dim=1).values.clamp(min=eps)[:, None]
+    return features.abs().mean()

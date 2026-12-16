@@ -14,3 +14,5 @@ data:
   dataset: "cub"
   root: "/path/to/CUB_200_2011"   # folder containing images.txt, images/, ...
   crop_to_bbox: false
+  normalization: "dataset_minmax"   # the input preprocessing of the paper runs: dataset statistics,
+  dataset_stats: "cub2011"           # then a per-image min-max rescaling to [0, 1]

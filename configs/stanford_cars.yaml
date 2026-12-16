@@ -10,3 +10,5 @@ data:
   root: "/path/to/stanford_cars"
   train_dir: "train"
   test_dir: "test"
+  normalization: "dataset_minmax"   # the input preprocessing of the paper runs: dataset statistics,
+  dataset_stats: "stanford_cars"     # then a per-image min-max rescaling to [0, 1]

@@ -20,8 +20,11 @@ self-contained ProtoQPM checkpoint that ``protoqpm evaluate`` / ``predict`` /
 
 An output name ending in ``.safetensors`` writes that format instead of ``.pth``.
 
-Only the ProtoQPM head is supported (linear MLP adapter + prototype layer + dense
-or QPM classifier); anything else is refused with the offending config key.
+Supported are the ProtoQPM head (linear MLP adapter + prototype layer + dense or
+QPM classifier) and the two prototype-free baselines trained with the same code:
+DINO-QPM (``model.use_prototypes: false``: adapter, mean over the patches, dense
+or QPM classifier) and the linear probe (no adapter, one linear layer on the
+global token). Anything else is refused with the offending config key.
 """
 from __future__ import annotations
 
@@ -54,7 +57,6 @@ _LEGACY_STATS = {"CUB2011": "cub2011", "TravelingBirds": "traveling_birds", "Sta
 # legacy config value that must hold for the model to be representable here:
 # (section, key): allowed values (missing keys count as the first value)
 _REQUIRED = {
-    ("model", "use_prototypes"): (True,),
     ("model", "proto_method"): ("other",),
     ("model", "arch"): ("linear",),
     ("model", "arch_type"): ("normal",),
@@ -70,7 +72,16 @@ _REQUIRED = {
 _MODEL_KEYS = ("n_layers", "hidden_size", "n_features", "use_batch_norm", "activation", "n_prototypes",
                "proto_init_strat", "proto_similarity_method", "proto_rbf_gamma", "apply_relu",
                "feature_maps_focus", "pooling_type", "init_method")
-_DENSE_KEYS = ("epochs", "batch_size", "start_lr", "weight_decay", "dropout")
+# the adapter keys, all a prototype-free model takes from the legacy model section
+_ADAPTER_KEYS = ("n_layers", "hidden_size", "n_features", "use_batch_norm", "activation")
+# legacy model.feat_vec_type of a prototype-free model -> model.feature_vector
+# ("max_pooling" is a patch mean in the legacy code too; "auto" depends on the backbone)
+_FEATURE_VECTORS = {"avg_pooling": "patch_mean", "max_pooling": "patch_mean", "normal": "global_token"}
+# legacy dense.<key> -> ProtoQPM dense.<key>
+_DENSE_KEYS = {"epochs": "epochs", "batch_size": "batch_size", "start_lr": "start_lr",
+               "weight_decay": "weight_decay", "dropout": "dropout", "fdl": "fdl_weight",
+               "l1_fm_weight": "l1_fm_weight", "l1_fv_weight": "l1_fv_weight",
+               "norm_with_max": "l1_fv_norm_with_max"}
 # legacy finetune.<key> -> (ProtoQPM section, key); names follow the paper
 _FINETUNE_KEYS = {
     "n_features": ("qpm", "n_prototypes_selected"), "n_per_class": ("qpm", "n_prototypes_per_class"),
@@ -81,9 +92,11 @@ _FINETUNE_KEYS = {
     "cofs_weight": ("finetune", "cofs_weight"), "cofs_pair_random_fraction": ("finetune", "cofs_pair_fraction"),
     "rpl_weight": ("finetune", "pg_weight"), "rpl_temperature": ("finetune", "pg_temperature"),
     "rpl_worst_k_fraction": ("finetune", "pg_worst_k_fraction"),
+    "fdl": ("finetune", "fdl_weight"), "l1_fm_weight": ("finetune", "l1_fm_weight"),
+    "l1_fv_weight": ("finetune", "l1_fv_weight"), "norm_with_max": ("finetune", "l1_fv_norm_with_max"),
 }
 _FLOAT_KEYS = {"start_lr", "weight_decay", "dropout", "mip_gap", "time_limit", "cofs_weight", "cofs_pair_fraction",
-               "pg_weight", "pg_temperature", "pg_worst_k_fraction"}
+               "pg_weight", "pg_temperature", "pg_worst_k_fraction", "fdl_weight", "l1_fm_weight", "l1_fv_weight"}
 
 
 # ---------------------------------------------------------------------------
@@ -135,12 +148,37 @@ def load_legacy_config(model_path: Path, config_path: str | Path | None = None) 
 # Config mapping
 # ---------------------------------------------------------------------------
 
+def uses_prototypes(rcfg: dict) -> bool:
+    return bool((rcfg.get("model") or {}).get("use_prototypes", True))
+
+
+def is_linear_probe(rcfg: dict) -> bool:
+    """The legacy linear probe: no prototypes, no adapter; its forward is the bare linear
+    layer on the feature vector (no dropout)."""
+    model = rcfg.get("model") or {}
+    return not uses_prototypes(rcfg) and not rcfg.get("mlp", True) and int(model.get("n_layers", 2)) == 0
+
+
+def _feature_vector(rcfg: dict) -> str:
+    """model.feature_vector of a prototype-free legacy model."""
+    kind = (rcfg.get("model") or {}).get("feat_vec_type", "avg_pooling")
+    if kind == "auto":  # the global token if the backbone has a CLS token, else the patch mean
+        spec = get_spec(rcfg.get("arch", "dinov2"), rcfg.get("model_type", "base_reg"))
+        return "global_token" if spec.has_cls_token else "patch_mean"
+    return _FEATURE_VECTORS[kind]
+
+
 def check_supported(rcfg: dict) -> None:
     problems = []
     for (section, key), allowed in _REQUIRED.items():
         value = (rcfg.get(section) or {}).get(key, allowed[0])
         if value not in allowed:
             problems.append(f"{section}.{key} = {value!r} (supported: {list(allowed)})")
+    if not uses_prototypes(rcfg):
+        kind = (rcfg.get("model") or {}).get("feat_vec_type", "avg_pooling")
+        if kind != "auto" and kind not in _FEATURE_VECTORS:
+            problems.append(f"model.feat_vec_type = {kind!r} (supported without prototypes: "
+                            f"{['auto', *_FEATURE_VECTORS]})")
     if float((rcfg.get("model") or {}).get("relu_shift", 0.0) or 0.0) > 0:
         problems.append("model.relu_shift > 0 (shifted ReLU is not supported)")
     if rcfg.get("sldd_mode", "qpm") != "qpm":
@@ -159,11 +197,22 @@ def legacy_to_config(rcfg: dict, overrides: list[str] | None = None) -> Config:
         "data": {"dataset": layout, "img_size": int(data.get("img_size", 224))},
         "backbone": {"arch": rcfg.get("arch", "dinov2"), "model_type": rcfg.get("model_type", "base_reg")},
         "model": {k: model[k] for k in _MODEL_KEYS if k in model},
-        "dense": {k: rcfg["dense"][k] for k in _DENSE_KEYS if k in (rcfg.get("dense") or {})},
+        "dense": {new: rcfg["dense"][k] for k, new in _DENSE_KEYS.items() if k in (rcfg.get("dense") or {})},
         "qpm": {},
         "finetune": {},
-        "projection": {"use_projection": bool((rcfg.get("projection") or {}).get("use_projection", True))},
+        "projection": {},
     }
+    projection = rcfg.get("projection")  # a mapping; "???" (unset) in runs without a projection phase
+    if isinstance(projection, dict):
+        raw["projection"]["use_projection"] = bool(projection.get("use_projection", True))
+    if not uses_prototypes(rcfg):
+        # the legacy config still lists prototype-layer keys (e.g. feature_maps_focus); they are unused
+        raw["model"] = {**{k: model[k] for k in _ADAPTER_KEYS if k in model},
+                        "use_prototypes": False, "feature_vector": _feature_vector(rcfg)}
+        raw["projection"]["use_projection"] = False
+        if is_linear_probe(rcfg):
+            raw["dense"]["dropout"] = 0.0
+            raw["qpm"]["use_qpm"] = False
     if layout == "cub":
         raw["data"]["crop_to_bbox"] = bool(data.get("crop", True))
     # data.input_norm: "imagenet" = ImageNet statistics only; anything else (the
@@ -238,8 +287,10 @@ def convert_state_dict(state: dict[str, torch.Tensor], rcfg: dict, qpm_dir: Path
             out["pooling.alpha"] = value
         elif key in ("sldd_layer.weight", "sldd_layer.bias"):
             out["classifier." + key.split(".", 1)[1]] = value
-    if "prototypes" not in out:
+    if uses_prototypes(rcfg) and "prototypes" not in out:
         raise KeyError("No proto_layer.prototypes in the checkpoint: not a prototype model")
+    if not uses_prototypes(rcfg) and ("prototypes" in out or "pooling.alpha" in out):
+        raise KeyError("The config says model.use_prototypes = False, but the checkpoint holds a prototype layer")
 
     sparse = None
     if "sldd_layer.layer.weight" in state:
@@ -312,9 +363,16 @@ def convert(legacy_path: str | Path, out_path: str | Path, overrides: list[str] 
     qpm_dir = _search_up(model_path, "qpm_constants_saved")
     new_state, sparse = convert_state_dict(state, rcfg, qpm_dir)
 
-    first = new_state.get("mlp.0.weight")
-    in_dim = int(first.shape[1]) if first is not None else int(new_state["prototypes"].shape[1])
     expected = get_spec(cfg.backbone.arch, cfg.backbone.model_type).embed_dim
+    first = new_state.get("mlp.0.weight")
+    if first is not None:
+        in_dim = int(first.shape[1])
+    elif "prototypes" in new_state:
+        in_dim = int(new_state["prototypes"].shape[1])
+    elif "classifier.weight" in new_state:  # no adapter, no prototypes: the linear probe
+        in_dim = int(new_state["classifier.weight"].shape[1])
+    else:
+        in_dim = expected
     if in_dim != expected:
         raise ValueError(f"Adapter input width {in_dim} does not match {cfg.backbone.arch}/"
                          f"{cfg.backbone.model_type} ({expected})")
@@ -355,5 +413,7 @@ def convert(legacy_path: str | Path, out_path: str | Path, overrides: list[str] 
         save_safetensors(ckpt, out_path)
     else:
         torch.save(ckpt, out_path)
-    log.info("Converted %s (%s, %d classes) -> %s", model_path, "QPM" if sparse else "dense", n_classes, out_path)
+    family = "ProtoQPM" if cfg.model.use_prototypes else "linear probe" if is_linear_probe(rcfg) else "DINO-QPM"
+    log.info("Converted %s (%s, %s, %d classes) -> %s", model_path, family, "QPM" if sparse else "dense",
+             n_classes, out_path)
     return out_path

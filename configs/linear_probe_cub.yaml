@@ -1,0 +1,26 @@
+# Linear probe on CUB-200-2011, cropped to the ground-truth bounding boxes: one
+# linear layer on the frozen backbone's global token (CLS; the patch mean for a
+# backbone without one). The dense stage is the whole run.
+# Everything not listed here uses the defaults (see `protoqpm init-config`).
+
+experiment:
+  name: "linear_probe_cub"
+
+data:
+  dataset: "cub"
+  root: "/path/to/CUB_200_2011"   # folder containing images.txt, images/, ...
+  crop_to_bbox: true
+  normalization: "dataset_minmax"   # the input preprocessing of the paper runs: dataset statistics,
+  dataset_stats: "cub2011"          # then a per-image min-max rescaling to [0, 1]
+
+model:
+  use_prototypes: false
+  feature_vector: "global_token"
+  n_layers: 0                     # no adapter
+
+dense:
+  epochs: 10
+  dropout: 0.0
+
+qpm:
+  use_qpm: false                  # no qpm, finetune or projection stage; the metrics are those of the dense model

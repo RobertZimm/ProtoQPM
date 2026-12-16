@@ -9,6 +9,11 @@
 Every stage writes its result into the run directory and is skipped when that
 result already exists, so an interrupted run resumes where it stopped. See
 :func:`run_paths` for the file layout.
+
+The prototype-free baselines use the same stages: DINO-QPM
+(``model.use_prototypes = false``) runs dense, qpm and finetune with the feature
+diversity and L1 losses and has no projection; the linear probe
+(``qpm.use_qpm = false``) is the dense stage alone.
 """
 from __future__ import annotations
 
@@ -64,7 +69,8 @@ def build_model(cfg: Config, num_classes: int, in_dim: int) -> ProtoQPM:
                     n_prototypes=m.n_prototypes, proto_init_strat=m.proto_init_strat,
                     proto_similarity_method=m.proto_similarity_method, proto_rbf_gamma=m.proto_rbf_gamma,
                     apply_relu=m.apply_relu, feature_maps_focus=m.feature_maps_focus,
-                    pooling_type=m.pooling_type, init_method=m.init_method, dropout=cfg.dense.dropout)
+                    pooling_type=m.pooling_type, init_method=m.init_method, dropout=cfg.dense.dropout,
+                    use_prototypes=m.use_prototypes, feature_vector=m.feature_vector)
 
 
 def file_ext(cfg: Config) -> str:
@@ -110,10 +116,23 @@ def run_paths(cfg: Config) -> dict[str, Path]:
     }
 
 
+def uses_projection(cfg: Config) -> bool:
+    """Projection needs the QPM stages and prototypes to project."""
+    return cfg.projection.use_projection and cfg.qpm.use_qpm and cfg.model.use_prototypes
+
+
+def final_stage(cfg: Config) -> str:
+    """The stage that writes the model to use: ``projection``, ``finetune`` (no projection,
+    or no prototypes) or ``dense`` (``qpm.use_qpm = false``)."""
+    if not cfg.qpm.use_qpm:
+        return "dense"
+    return "projection" if uses_projection(cfg) else "finetune"
+
+
 def final_model_path(cfg: Config) -> Path:
-    """The model to use: the projected one, or the finetuned one without projection."""
-    paths = run_paths(cfg)
-    return paths["projection"] if cfg.projection.use_projection else paths["finetune"]
+    """The model to use: the projected one, or the finetuned one without projection
+    (the dense one without the QPM stages)."""
+    return run_paths(cfg)[final_stage(cfg)]
 
 
 @torch.no_grad()
@@ -200,11 +219,31 @@ def train_epochs(model: ProtoQPM, train: TokenDataset, test: TokenDataset, *, ep
 # Stages
 # ---------------------------------------------------------------------------
 
+def feature_loss_terms(stage_cfg, model: ProtoQPM, out) -> dict[str, torch.Tensor]:
+    """The weighted DINO-QPM losses of a stage (``dense`` or ``finetune`` config section):
+    feature diversity and L1 on the feature maps and the feature vector. They act on the
+    features the classifier reads: all of them in the dense stage, the selected ones
+    under the sparse head. Empty when all weights are 0 (ProtoQPM)."""
+    c, terms = stage_cfg, {}
+    if c.fdl_weight <= 0 and c.l1_fm_weight <= 0 and c.l1_fv_weight <= 0:
+        return terms
+    maps, features = out.maps, out.head_input
+    if model.selection is not None:
+        maps, features = maps[:, model.selection], features[:, model.selection]
+    if c.fdl_weight > 0:
+        terms["fdl"] = c.fdl_weight * losses.feature_diversity(maps, features, out.logits, model.classifier.weight)
+    if c.l1_fm_weight > 0:
+        terms["l1_fm"] = c.l1_fm_weight * losses.l1_feature_maps(maps)
+    if c.l1_fv_weight > 0:
+        terms["l1_fv"] = c.l1_fv_weight * losses.l1_feature_vector(features, c.l1_fv_norm_with_max)
+    return terms
+
+
 def stage_dense(cfg: Config, train: TokenDataset, test: TokenDataset, device: torch.device) -> ProtoQPM:
     model = build_model(cfg, len(train.class_names), train.tokens.shape[-1]).to(device)
 
     def loss_fn(model, tokens, labels, out):
-        return {"ce": F.cross_entropy(out.logits, labels)}
+        return {"ce": F.cross_entropy(out.logits, labels), **feature_loss_terms(cfg.dense, model, out)}
 
     acc = train_epochs(model, train, test, epochs=cfg.dense.epochs, batch_size=cfg.dense.batch_size,
                        lr=cfg.dense.start_lr, weight_decay=cfg.dense.weight_decay, loss_fn=loss_fn, cfg=cfg,
@@ -249,13 +288,15 @@ def load_qpm_solution(cfg: Config) -> dict:
 def stage_finetune(cfg: Config, model: ProtoQPM, train: TokenDataset, test: TokenDataset,
                    device: torch.device) -> ProtoQPM:
     ft = cfg.finetune
+    if ft.pg_weight > 0 and not model.use_prototypes:
+        log.info("No prototypes (model.use_prototypes = false): the prototype grounding loss is skipped")
 
     def loss_fn(model, tokens, labels, out):
-        terms = {"ce": F.cross_entropy(out.logits, labels)}
+        terms = {"ce": F.cross_entropy(out.logits, labels), **feature_loss_terms(ft, model, out)}
         if ft.cofs_weight > 0:
             terms["cofs"] = ft.cofs_weight * losses.conservation_of_similarity(
                 tokens[:, :-1], out.embeddings, ft.cofs_pair_fraction)
-        if ft.pg_weight > 0:
+        if ft.pg_weight > 0 and model.use_prototypes:
             terms["pg"] = ft.pg_weight * losses.prototype_grounding(
                 out.embeddings, model.prototypes, model.selection, ft.pg_temperature, ft.pg_worst_k_fraction,
                 similarity_fn=model.raw_similarity)
@@ -352,7 +393,7 @@ def load_checkpoint(path: str | Path, map_location="cpu") -> tuple[ProtoQPM, dic
         model.make_sparse(state["classifier.selection"], state["classifier.weight"],
                           state["classifier.mean"], state["classifier.std"])
     model.load_state_dict(state)
-    if ckpt.get("projected"):
+    if ckpt.get("projected") and model.use_prototypes:
         model.prototypes.requires_grad_(False)
     model.eval()
     return model, ckpt
@@ -389,6 +430,9 @@ def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> d
     def todo(stage: str) -> bool:
         if stage not in stages:
             return False
+        if not cfg.qpm.use_qpm:  # only the dense stage; the linear probe also gets its metrics
+            if stage != "dense" and (stage != "metrics" or cfg.model.use_prototypes):
+                return False
         if not force and paths[stage].is_file():
             log.info("Stage '%s' already done (%s exists), skipping.", stage, paths[stage])
             return False
@@ -433,7 +477,7 @@ def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> d
         save_results()
 
     # 4. projection -> ft/projection/models/<file_ext>_knn.pth
-    if cfg.projection.use_projection and todo("projection"):
+    if uses_projection(cfg) and todo("projection"):
         need("finetune")
         model, _ = load_checkpoint(paths["finetune"])
         model = model.to(device)
@@ -445,23 +489,26 @@ def run(cfg: Config, stages: tuple[str, ...] = STAGES, force: bool = False) -> d
         _write_json(paths["projection_results"], {"accuracy": acc})
         results["projection_test_acc"] = acc
         save_results()
-    # 5. interpretability metrics of the finetuned and the projected model -> metrics.json
+    # 5. interpretability metrics of the finetuned and the projected model (the dense
+    #    model for the linear probe) -> metrics.json
     if todo("metrics"):
         from .evaluate import stage_metrics
-        need("finetune")
-        models = {"finetune": load_checkpoint(paths["finetune"])[0]}
-        if cfg.projection.use_projection:
-            need("projection")
-            models["projection"] = load_checkpoint(paths["projection"])[0]
+        if not cfg.qpm.use_qpm:
+            names = ("dense",)
+        else:
+            names = ("finetune", "projection") if uses_projection(cfg) else ("finetune",)
+        models = {}
+        for name in names:
+            need(name)
+            models[name] = load_checkpoint(paths[name])[0]
         values = stage_metrics(cfg, models, train, test, device)
         _write_json(paths["metrics"], values)
         results["metrics"] = values
         save_results()
-    if "projection" in stages or not cfg.projection.use_projection:
+    if "projection" in stages or not uses_projection(cfg):
         final = final_model_path(cfg)
         if final.is_file():
-            results["final_test_acc"] = results.get(
-                "projection_test_acc" if cfg.projection.use_projection else "finetune_test_acc")
+            results["final_test_acc"] = results.get(f"{final_stage(cfg)}_test_acc")
             results["final_model"] = str(final)
             save_results()
             log.info("Final model: %.2f%% test accuracy -> %s", results["final_test_acc"], final)

@@ -53,6 +53,8 @@ has on its own (greyed on the other's row) is what tells them apart.</sub>
 - [Running on a SLURM cluster](#running-on-a-slurm-cluster)
 - [What a run produces](#what-a-run-produces)
 - [Pretrained models](#pretrained-models)
+- [Baselines: DINO-QPM and linear probe](#baselines-dino-qpm-and-linear-probe)
+- [Baselines: ProtoPNet, ProtoPool, ComFe and ProtoNonParam](#baselines-protopnet-protopool-comfe-and-protononparam)
 - [Practical notes](#practical-notes)
 - [Citation](#citation)
 - [License](#license)
@@ -297,9 +299,11 @@ file path or URL.
   differs, mean = std = 0.5); or `dataset_minmax`, which normalises with the
   per-dataset statistics in `data.dataset_stats` (e.g. `cub2011`) and then
   rescales every image to [0, 1] with its own minimum and maximum.
-  `dataset_minmax` is not what the backbones were pretrained on. It exists only
-  to evaluate models that were trained on such inputs; use the `imagenet`
-  default for training.
+  `dataset_minmax` is not what the backbones were pretrained on, but it is the
+  preprocessing of the paper's runs: the released models were trained on such
+  inputs, and the configs in `configs/` set it so that a training run
+  reproduces the paper's setting. For a new dataset without statistics in
+  `data.dataset_stats`, keep the `imagenet` default.
 - Images must be square and `img_size` divisible by the patch size: 224 works
   for patch 14, 16 and 8.
 
@@ -546,6 +550,15 @@ download (see [Backbones and their weights](#backbones-and-their-weights)).
 The reference's 14 × 14 patch grid is mapped onto the model's 16 × 16 grid by
 nearest index. Without those weights, set `metrics.simulability=false`.
 
+A model without prototypes (`model.use_prototypes: false`) is scored on its
+features: a feature's Simulability activation on a patch is the raw value of
+its channel instead of a cosine to a prototype, and the other metrics read the
+feature vector and the feature maps where they read prototype scores and maps
+for ProtoQPM. For the linear probe the features are the backbone dimensions
+themselves, so its LCKA is 1. The metrics of the four prototype baselines in
+`competitors/` are computed by `python -m competitors.metrics`, see
+[docs/competitors.md](docs/competitors.md#interpretability-metrics).
+
 Memory: Simulability holds the adapter embeddings and the reference tokens of
 all train patches in RAM (fp16; about 4 GB for CUB, plus a 3 GB fp32 copy
 while scoring). To compute the metrics for a run that is already trained:
@@ -671,6 +684,81 @@ point, as the model card details.
 
 `protoqpm convert` writes the same format when the output name ends in
 `.safetensors`.
+
+## Baselines: DINO-QPM and linear probe
+
+Two baselines of the paper are trained with the same code and on the same cached
+backbone tokens. Both have no prototypes (`model.use_prototypes: false`): the
+channels of the adapter output take the place of the prototypes.
+
+- **DINO-QPM** (`configs/dino_qpm_cub.yaml`): a four-layer adapter with ReLU; the
+  feature vector is the mean of the adapted patch tokens. The QP selects 50 of
+  the 512 features and assigns 5 to every class. Training uses the feature
+  diversity loss in the dense stage and adds the two L1 losses during
+  fine-tuning (`fdl_weight`, `l1_fm_weight`, `l1_fv_weight`). The stages are
+  dense, qpm and finetune; there is no projection, so the fine-tuned model is
+  the final one.
+- **Linear probe** (`configs/linear_probe_cub.yaml`): one linear layer on the
+  backbone's global token, without adapter and without dropout. With
+  `qpm.use_qpm: false` the dense stage is the whole run and
+  `Trained_DenseModel.pth` is the final model.
+
+```bash
+protoqpm train configs/dino_qpm_cub.yaml --set data.root=/data/CUB_200_2011
+protoqpm train configs/linear_probe_cub.yaml --set data.root=/data/CUB_200_2011
+
+protoqpm evaluate runs/dino_qpm_cub/ft/qpm_50_5_FinetunedModel.pth
+protoqpm evaluate runs/linear_probe_cub/Trained_DenseModel.pth
+```
+
+For another dataset or backbone, change `data` and `backbone` as for ProtoQPM.
+On ImageNet-1k the paper's DINO-QPM runs fine-tune for 15 epochs instead of 25.
+The `metrics` stage reports the same metrics for both baselines, with features
+in place of prototypes: the selected adapter channels for DINO-QPM, and all
+backbone dimensions with the dense decision layer for the linear probe (whose
+metrics are stored under `dense`). See
+[Interpretability metrics](#interpretability-metrics).
+
+The models of the paper's comparison are in the same Hugging Face repository,
+under `baselines/`:
+
+| | |
+|---|---|
+| `baselines/dino_qpm/<backbone>/<dataset>/50_5/seed_<seed>` | the fine-tuned DINO-QPM model; with `/dense` appended, its dense model before the selection |
+| `baselines/linear_probe/<backbone>/<dataset>/seed_<seed>` | the linear probe |
+
+with `dinov2_base_reg` as `<backbone>` and the datasets and seeds of the table
+above. They load like every other released model:
+
+```python
+model, ckpt = protoqpm.load_pretrained("baselines/dino_qpm/dinov2_base_reg/cub/50_5/seed_2847391")
+out = model(tokens)      # out.scores: the 512 features, out.maps: their maps over the patches
+model.selection          # the 50 features the decision layer uses
+```
+
+```bash
+protoqpm evaluate baselines/linear_probe/dinov2_base_reg/cub/seed_2847391 --set data.root=/data/CUB_200_2011
+```
+
+`protoqpm convert` also accepts DINO-QPM and linear-probe runs in the legacy format.
+
+## Baselines: ProtoPNet, ProtoPool, ComFe and ProtoNonParam
+
+The four prototype baselines of the paper run on the same DINOv2 backbone
+through the folder `competitors/`. It holds our adapters, training wrappers
+and configs; the methods' own code is not part of this repository and is
+fetched at the commits we used:
+
+```bash
+python -m competitors.fetch_upstream
+python -m competitors.evaluate protopnet baselines/protopnet/dinov2_base_reg/cub/seed_2847391 \
+    --config competitors/protopnet/configs/cub_dinov2_basereg.yaml --test-dir /data/cub200_cropped/test_cropped
+```
+
+The checkpoints of our runs (CUB-200-2011 and Stanford Cars, five seeds each)
+are released next to the ProtoQPM models under `baselines/<method>/`.
+[docs/competitors.md](docs/competitors.md) describes the setup, training,
+evaluation, the settings of every method and the licences of the fetched code.
 
 ## Practical notes
 

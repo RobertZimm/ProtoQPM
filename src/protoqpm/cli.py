@@ -128,7 +128,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--overwrite", action="store_true")
     p.set_defaults(func=cmd_init_config)
 
-    p = sub.add_parser("train", help="run (or resume) dense -> qpm -> finetune -> projection")
+    p = sub.add_parser("train", help="run (or resume) dense -> qpm -> finetune -> projection "
+                                     "(baselines: the stages their config uses)")
     _add_config_args(p)
     p.add_argument("--stages", help="comma separated subset, e.g. 'dense,qpm' (default: all)")
     p.add_argument("--force", action="store_true", help="rerun stages even if their outputs exist")

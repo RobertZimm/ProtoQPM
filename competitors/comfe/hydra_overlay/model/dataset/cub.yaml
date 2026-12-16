@@ -1,0 +1,9 @@
+# Cropped CUB-200-2011 for ComFe's data module. data_dir is set by
+# competitors/comfe/train.py from the training config (data.root).
+
+_target_: goo.datasets.torchvision_lightning.TorchvisionDataModule
+data_dir: ???
+TorchvisionDataset:
+  _target_: competitors.comfe.folder_datasets.CubCropped
+  _partial_: True
+split_style: 'traintest'   # no validation split: validate on the test split

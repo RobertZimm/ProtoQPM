@@ -1,0 +1,35 @@
+# ProtoNonParam on CUB-200-2011 (cropped), DINOv2 ViT-B/14 with registers.
+# These are the settings of the paper's runs: the published defaults of the
+# method with its two-stage schedule (1 epoch prototype estimation, 5 epochs
+# refinement) on ProtoPNet's offline-augmented training crops.
+
+dataset: CUB2011
+
+backbone:
+  arch: dinov2
+  model_type: base_reg        # dinov2_vitb14_reg4, the weights the method's own code downloads
+  block_expansion:
+    enabled: true
+    n_splits: 1               # one inserted block is trained in stage 2
+
+model:
+  n_prototypes: 5             # per class
+  gamma: 0.99                 # momentum of the prototype update
+  temperature: 0.2
+  sa_init: 0.5                # initial value of the score aggregation weights
+
+data:
+  img_size: 224
+  train_dir: /path/to/cub200_cropped/train_cropped_augmented
+  test_dir: /path/to/cub200_cropped/test_cropped
+  train_aug: none             # the folder already holds the augmented images
+  normalization: imagenet
+  num_workers: 2
+
+train:
+  batch_size: 128
+  epochs: 6
+  fine_tuning_start_epoch: 1  # first epoch of stage 2
+  backbone_lr: 1.0e-4         # inserted backbone block
+  classifier_lr: 1.0e-6       # score aggregation
+  ppd_coef: 0.8               # weight of the patch-prototype distinctiveness loss

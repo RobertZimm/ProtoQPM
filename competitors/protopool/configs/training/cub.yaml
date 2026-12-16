@@ -1,0 +1,48 @@
+# ProtoPool on CUB-200-2011 (cropped), DINOv2 ViT-B/14 with registers.
+# Settings of the paper's runs. Pool size, learning rates and loss weights are
+# ProtoPool's published ones; 5 slots per class and the backbone adaptation (3
+# inserted blocks) follow the ProtoPool comparison of the ProtoNonParam paper.
+# Trained on the 5994 training crops with online augmentation for 140 epochs,
+# with the geometric Gumbel schedule (see train.py: gumbel_scale).
+
+dataset: CUB2011
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+  block_expansion:
+    enabled: true
+    n_splits: 3
+
+model:
+  num_prototypes: 202         # shared pool
+  num_descriptive: 5          # pool slots per class
+  proto_depth: 128
+  use_last_layer: true
+  prototype_activation_function: log
+
+data:
+  img_size: 224
+  train_dir: /path/to/cub200_cropped/train_cropped
+  test_dir: /path/to/cub200_cropped/test_cropped
+  train_push_dir: /path/to/cub200_cropped/train_cropped
+  train_aug: feature_aug      # flip, small affine, perspective, colour jitter; no random crop
+  normalization: dataset      # CUB statistics
+  num_workers: 0
+
+train:
+  batch_size: 64
+  test_batch_size: 100
+  push_batch_size: 75
+  epochs: 140                 # warm-up and joint stage
+  warmup_time: 10
+  gumbel_schedule: geometric
+  gumbel_time: 70             # joint epochs until the assignment is discrete
+  finetune_epochs: 20         # last-layer epochs after the push
+  joint_lr_step_size: 100     # joint learning rates are divided by 10 after 100 joint epochs
+  lr: 1.0e-3                  # head: 3 x lr, inserted blocks and last layer: lr / 10
+  loss:
+    clst: 0.8
+    sep: -0.08
+    l1: 1.0e-4
+    orthogonality: true

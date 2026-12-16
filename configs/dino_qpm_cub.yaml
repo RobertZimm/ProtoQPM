@@ -1,0 +1,39 @@
+# DINO-QPM baseline on CUB-200-2011, cropped to the ground-truth bounding boxes:
+# no prototypes, the 512 channels of a four-layer adapter are the features, the QP
+# selects 50 of them and assigns 5 to every class. Stages: dense -> qpm -> finetune.
+# Everything not listed here uses the defaults (see `protoqpm init-config`).
+
+experiment:
+  name: "dino_qpm_cub"
+
+data:
+  dataset: "cub"
+  root: "/path/to/CUB_200_2011"   # folder containing images.txt, images/, ...
+  crop_to_bbox: true
+  normalization: "dataset_minmax"   # the input preprocessing of the paper runs: dataset statistics,
+  dataset_stats: "cub2011"          # then a per-image min-max rescaling to [0, 1]
+
+model:
+  use_prototypes: false
+  feature_vector: "patch_mean"
+  n_layers: 4
+  activation: "relu"
+
+dense:
+  epochs: 10
+  fdl_weight: 0.5
+
+qpm:
+  n_prototypes_selected: 50       # features the QP keeps
+  n_prototypes_per_class: 5       # features assigned to every class
+
+finetune:
+  epochs: 25                      # 15 on ImageNet-1k
+  fdl_weight: 1.0
+  l1_fm_weight: 5.0
+  l1_fv_weight: 1.0
+  cofs_weight: 0.0
+  pg_weight: 0.0
+
+projection:
+  use_projection: false           # nothing to project without prototypes

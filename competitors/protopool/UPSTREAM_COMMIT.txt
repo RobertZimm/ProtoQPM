@@ -1,0 +1,4 @@
+name:    ProtoPool
+repo:    https://github.com/gmum/ProtoPool
+commit:  2bd42882282fd309b3b70faa62a73c3c88cddd56
+licence: MIT-style (upstream license.txt)

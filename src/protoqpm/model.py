@@ -14,6 +14,16 @@ where it names them):
 dense linear layer after the first stage and, after the QPM selection, a
 sparse binary layer over the selected prototypes on (optionally) standardised
 scores.
+
+With ``model.use_prototypes = false`` the head has no prototypes (the DINO-QPM
+and linear-probe baselines). The channels of the adapter output take the place
+of the prototypes:
+
+    tokens (B, N+1, D)
+      --[Adapter]-------- as above, on all N+1 tokens       --> patch embeddings (B, N, E) = maps (B, E, N)
+      --[Feature vector]- feature_vector: patch_mean (mean over the patches)
+                          | global_token (the adapted global token)                   --> scores (B, E)
+      --[Classifier]----- as above
 """
 from __future__ import annotations
 
@@ -30,6 +40,7 @@ FOCI = ("above_mean_mask", "center_relu", "none")
 POOLINGS = ("max", "avg", "smooth_max")
 SMOOTH_MAX_INIT = {"max": 10.0, "avg": 0.1, "close_to_avg": 1.0, "soft_max": 20.0, "very_soft": 0.01}
 PROTO_INITS = ("standard", "normal")
+FEATURE_VECTORS = ("patch_mean", "global_token")
 
 
 class TokenBatchNorm(nn.Module):
@@ -160,6 +171,9 @@ class Output:
     scores: torch.Tensor          # (B, P) pooled prototype activations
     maps: torch.Tensor            # (B, P, N) prototype activation maps (after activation and focus)
     embeddings: torch.Tensor      # (B, N, E) patch embeddings
+    head_input: torch.Tensor      # (B, P) the scores as the classifier got them (after the dense-stage dropout)
+    # without prototypes (model.use_prototypes = false): P = E, scores = the feature vector,
+    # maps = the patch embeddings as (B, E, N)
 
 
 class ProtoQPM(nn.Module):
@@ -168,26 +182,35 @@ class ProtoQPM(nn.Module):
                  n_prototypes: int = 512, proto_init_strat: str = "standard",
                  proto_similarity_method: str = "cosine", proto_rbf_gamma: float = 1e-3,
                  apply_relu: bool = True, feature_maps_focus: str = "above_mean_mask",
-                 pooling_type: str = "max", init_method: str = "max", dropout: float = 0.2):
+                 pooling_type: str = "max", init_method: str = "max", dropout: float = 0.2,
+                 use_prototypes: bool = True, feature_vector: str = "patch_mean"):
         super().__init__()
         if proto_similarity_method not in SIMILARITIES:
             raise ValueError(f"model.proto_similarity_method must be one of {SIMILARITIES}, "
                              f"got {proto_similarity_method!r}")
         if feature_maps_focus not in FOCI:
             raise ValueError(f"model.feature_maps_focus must be one of {FOCI}, got {feature_maps_focus!r}")
+        if feature_vector not in FEATURE_VECTORS:
+            raise ValueError(f"model.feature_vector must be one of {FEATURE_VECTORS}, got {feature_vector!r}")
         self.mlp, embed_dim = build_adapter(in_dim, n_layers, hidden_size, n_features, use_batch_norm, activation)
-        self.prototypes = nn.Parameter(torch.empty(n_prototypes, embed_dim))
-        if proto_init_strat == "standard":
-            nn.init.kaiming_uniform_(self.prototypes)
-        elif proto_init_strat == "normal":
-            nn.init.normal_(self.prototypes, mean=0.0, std=1.0)
-        else:
-            raise ValueError(f"model.proto_init_strat must be one of {PROTO_INITS}, got {proto_init_strat!r}")
+        self.use_prototypes = use_prototypes
+        self.feature_vector = feature_vector
+        if use_prototypes:
+            self.prototypes = nn.Parameter(torch.empty(n_prototypes, embed_dim))
+            if proto_init_strat == "standard":
+                nn.init.kaiming_uniform_(self.prototypes)
+            elif proto_init_strat == "normal":
+                nn.init.normal_(self.prototypes, mean=0.0, std=1.0)
+            else:
+                raise ValueError(f"model.proto_init_strat must be one of {PROTO_INITS}, got {proto_init_strat!r}")
+            self.pooling = Pooling(pooling_type, n_prototypes, init_method)
+        else:  # the adapter channels are the features the classifier (and the QPM) works on
+            self.register_parameter("prototypes", None)
+            n_prototypes = embed_dim
         self.similarity_method = proto_similarity_method
         self.rbf_gamma = proto_rbf_gamma
         self.apply_relu = apply_relu
         self.focus = feature_maps_focus
-        self.pooling = Pooling(pooling_type, n_prototypes, init_method)
         self.dropout = nn.Dropout(dropout)
         self.classifier: nn.Module = nn.Linear(n_prototypes, num_classes)
 
@@ -202,7 +225,7 @@ class ProtoQPM(nn.Module):
 
     def make_sparse(self, selection, weight, mean, std) -> None:
         """Replace the dense classifier with the fixed QPM assignment."""
-        device = self.prototypes.device
+        device = self.classifier.weight.device
         self.classifier = SparseClassifier(selection, weight, mean, std).to(device)
         self.dropout = nn.Identity()
 
@@ -210,8 +233,22 @@ class ProtoQPM(nn.Module):
     def embed(self, tokens: torch.Tensor) -> torch.Tensor:
         """Patch embeddings ``(B, N, E)``. Only the N patch tokens are used: the global
         token (last position) is dropped before the adapter, so it does not enter
-        its BatchNorm statistics either."""
+        its BatchNorm statistics either. (Without prototypes all tokens pass the
+        adapter, see :meth:`features`.)"""
+        if not self.use_prototypes:
+            return self.mlp(tokens)[:, :-1]
         return self.mlp(tokens[:, :-1])
+
+    def features(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Prototype-free head: patch embeddings ``(B, N, E)`` and the feature vector ``(B, E)``.
+
+        All N+1 tokens pass the adapter (as in DINO-QPM, so the global token is part
+        of the BatchNorm statistics in training); the feature vector is the mean of
+        the adapted patch tokens (``patch_mean``) or the adapted global token
+        (``global_token``)."""
+        x = self.mlp(tokens)
+        embeddings = x[:, :-1]
+        return embeddings, (x[:, -1] if self.feature_vector == "global_token" else embeddings.mean(dim=1))
 
     def raw_similarity(self, embeddings: torch.Tensor, prototypes: torch.Tensor | None = None) -> torch.Tensor:
         """Similarity of every patch embedding to every prototype, ``(..., P)``, before ReLU/focus."""
@@ -225,8 +262,13 @@ class ProtoQPM(nn.Module):
         return apply_focus(maps, self.focus)
 
     def forward(self, tokens: torch.Tensor) -> Output:
-        embeddings = self.embed(tokens)
-        maps = self.prototype_maps(embeddings)
-        scores = self.pooling(maps)
-        logits = self.classifier(self.dropout(scores))
-        return Output(logits=logits, scores=scores, maps=maps, embeddings=embeddings)
+        if self.use_prototypes:
+            embeddings = self.embed(tokens)
+            maps = self.prototype_maps(embeddings)
+            scores = self.pooling(maps)
+        else:
+            embeddings, scores = self.features(tokens)
+            maps = embeddings.transpose(1, 2)
+        head_input = self.dropout(scores)
+        logits = self.classifier(head_input)
+        return Output(logits=logits, scores=scores, maps=maps, embeddings=embeddings, head_input=head_input)

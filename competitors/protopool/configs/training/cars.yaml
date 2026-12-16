@@ -1,0 +1,46 @@
+# ProtoPool on Stanford Cars, DINOv2 ViT-B/14 with registers (settings of the
+# paper's runs). ProtoPool's own Cars pool size (195) and its own square-root
+# Gumbel schedule; trained on the original images with a random resized crop
+# and flip, ImageNet statistics.
+
+dataset: StanfordCars
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+  block_expansion:
+    enabled: true
+    n_splits: 3
+
+model:
+  num_prototypes: 195
+  num_descriptive: 5
+  proto_depth: 128
+  use_last_layer: true
+  prototype_activation_function: log
+
+data:
+  img_size: 224
+  train_dir: /path/to/stanford_cars/train
+  test_dir: /path/to/stanford_cars/test
+  train_push_dir: /path/to/stanford_cars/train
+  train_aug: random_resized_crop
+  normalization: imagenet
+  num_workers: 0
+
+train:
+  batch_size: 64
+  test_batch_size: 100
+  push_batch_size: 75
+  epochs: 50
+  warmup_time: 5
+  gumbel_schedule: sqrt
+  gumbel_time: 15
+  finetune_epochs: 20
+  joint_lr_step_size: 100     # larger than the run: constant learning rate
+  lr: 1.0e-3
+  loss:
+    clst: 0.8
+    sep: -0.08
+    l1: 1.0e-4
+    orthogonality: true

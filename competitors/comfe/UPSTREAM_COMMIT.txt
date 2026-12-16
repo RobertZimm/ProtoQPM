@@ -1,0 +1,4 @@
+name:    ComFe
+repo:    https://github.com/emannix/comfe-component-features
+commit:  2feeb2110fdde6fa22a1718ff64bf36066b8be40
+licence: Apache-2.0 (upstream LICENSE)

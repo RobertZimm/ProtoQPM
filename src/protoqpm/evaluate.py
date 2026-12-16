@@ -9,6 +9,11 @@ For the finetuned and the projected model (see :mod:`protoqpm.metrics`):
 * the decision layer: structural grounding (CUB only).
 
 The train split is iterated in order without augmentation, from the token cache.
+
+A prototype-free model gets the same metrics on its features, which take the place
+of the prototypes: the selected adapter channels for DINO-QPM, all backbone
+dimensions (with the dense decision layer) for the linear probe. A feature's
+Simulability activation is the raw value of its channel on a patch.
 """
 from __future__ import annotations
 
@@ -73,12 +78,13 @@ def evaluate_model(cfg: Config, model: ProtoQPM, train: Dataset, test: Dataset, 
                    reference: Dataset | None = None, class_sim_gt=None) -> dict[str, float]:
     """All metrics for one model. ``reference``: the reference backbone's train tokens
     in the same order as ``train`` (``None`` skips Simulability)."""
-    if not model.is_sparse:
+    if not model.is_sparse and model.use_prototypes:
         raise ValueError("The metrics need the QPM-sparse (finetuned or projected) model")
     model = model.to(device).eval()
     m = cfg.metrics
-    selection = model.selection.cpu()
     weight = model.classifier.weight.detach().cpu()
+    # without a selection (linear probe, dense DINO-QPM model) every feature is a unit
+    selection = model.selection.cpu() if model.is_sparse else torch.arange(weight.shape[1])
     num_classes = weight.shape[0]
     results: dict[str, float] = {}
 
@@ -126,8 +132,11 @@ def evaluate_model(cfg: Config, model: ProtoQPM, train: Dataset, test: Dataset, 
     # -- Simulability ----------------------------------------------------------------
     if reference is not None:
         ref = _reference_patches(reference, n_images, _grid(patches.shape[0] // n_images), m.batch_size)
-        protos = model.prototypes.detach()[list(dict.fromkeys(selection.tolist()))]
-        sim = metrics.simulability(patches, protos, ref, m.simulability_bps)
+        units = list(dict.fromkeys(selection.tolist()))
+        if model.use_prototypes:
+            sim = metrics.simulability(patches, model.prototypes.detach()[units], ref, m.simulability_bps)
+        else:
+            sim = metrics.feature_simulability(patches, units, ref, m.simulability_bps)
         results.update(sim)
     return results
 
@@ -136,14 +145,12 @@ def _reference_patches(reference: Dataset, n_images: int, model_hw: tuple[int, i
                        batch_size: int) -> torch.Tensor:
     """Reference patch tokens remapped onto the model's patch grid, L2-normalised
     (fp32) and stored as fp16, one row per model patch."""
-    out, row, index = None, 0, None
+    out, row = None, 0
     for tokens, _, _ in tqdm(loader(reference, batch_size, False, 0), desc="Reference tokens"):
-        tokens = tokens[:, :-1]
-        if index is None:
-            index = metrics.grid_index_map(model_hw, _grid(tokens.shape[1]))
-            out = torch.empty(n_images * len(index), tokens.shape[-1], dtype=torch.float16)
-        rows = F.normalize(tokens[:, index].reshape(-1, tokens.shape[-1]).float(), dim=1)
-        out[row:row + rows.shape[0]] = rows.half()
+        rows = metrics.reference_rows(tokens[:, :-1], model_hw)
+        if out is None:
+            out = torch.empty(n_images * model_hw[0] * model_hw[1], rows.shape[1], dtype=torch.float16)
+        out[row:row + rows.shape[0]] = rows
         row += rows.shape[0]
     return out
 
@@ -158,7 +165,7 @@ def class_similarity(cfg: Config):
 
 def stage_metrics(cfg: Config, models: dict[str, ProtoQPM], train: TokenDataset, test: TokenDataset,
                   device: torch.device) -> dict[str, dict[str, float]]:
-    """Metrics for each named model (e.g. ``finetune``, ``projection``)."""
+    """Metrics for each named model (``finetune`` and ``projection``; ``dense`` for the linear probe)."""
     reference = reference_dataset(cfg, device) if cfg.metrics.simulability else None
     if reference is not None and len(reference) != len(train):
         raise ValueError(f"Reference cache has {len(reference)} train images, the model cache {len(train)}")

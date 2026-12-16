@@ -1,0 +1,44 @@
+# ComFe on Stanford Cars, frozen DINOv2 ViT-B/14 with registers (settings of
+# the paper's runs). As cub.yaml with 196 classes; trained for ComFe's usual 50
+# epochs on the original images with ComFe's online augmentations.
+
+dataset: StanfordCars
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+
+model:
+  head:
+    n_img_prototypes: 5       # image prototypes (decoder queries) per image
+    num_classes_prototypes: 588  # class prototypes: 3 x classes
+    background_prototypes: 588   # prototypes of the background class
+    temp_pred: 0.1
+    temp_pred2: 0.02
+    temp_contrastive: 0.02
+    patches: 16               # side of the 224 px patch grid
+    background_class: true
+    use_decoder_posenc: true
+    loss_pz: true
+    loss_pyz: true
+    loss_pyp: true
+    loss_patch_consistency: true
+    loss_image_contrast: true
+    loss_class_contrast: false
+    transformer_layers: 2
+    transformer_heads: 8
+    transformer_dropout: 0.1
+    transformer_attnpdropout: 0.0
+    use_xformers: false       # PyTorch's transformer decoder
+    label_smoothing: 0.1
+    backbone_dim: 768
+    transformer_input_dim: 768
+
+data:
+  img_size: 224
+  root: /path/to/stanford_cars    # holds train/ and test/
+  num_workers: 2
+
+train:
+  batch_size: 64
+  epochs: 50

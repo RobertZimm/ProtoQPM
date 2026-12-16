@@ -1,0 +1,47 @@
+# Evaluation of ComFe on CUB2011 with frozen DINOv2 ViT-B/14 with registers.
+# The model section is the fallback for checkpoints without meta.json or
+# config.json; what a run or a released checkpoint recorded takes precedence.
+
+dataset: CUB2011
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+
+model:
+  num_classes: 200
+  img_size: 224
+  comfe_unit_space: backbone  # or "deployed", see comfe/adapter.py
+  comfe_kwargs:
+    n_img_prototypes: 5
+    num_classes_prototypes: 600
+    background_prototypes: 600
+    temp_pred: 0.1
+    temp_pred2: 0.02
+    temp_contrastive: 0.02
+    patches: 16
+    background_class: true
+    use_decoder_posenc: true
+    loss_pz: true
+    loss_pyz: true
+    loss_pyp: true
+    loss_patch_consistency: true
+    loss_image_contrast: true
+    loss_class_contrast: false
+    transformer_layers: 2
+    transformer_heads: 8
+    transformer_dropout: 0.1
+    transformer_attnpdropout: 0.0
+    use_xformers: false
+    label_smoothing: 0.1
+    backbone_dim: 768
+    transformer_input_dim: 768
+
+data:
+  img_size: 224
+  test_dir: /path/to/cub200_cropped/test_cropped
+  normalization: dataset      # the paper's evaluation normalises with the dataset statistics
+  test_resize: square
+
+eval:
+  batch_size: 32

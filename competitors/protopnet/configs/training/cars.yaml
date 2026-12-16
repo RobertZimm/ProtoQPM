@@ -1,0 +1,52 @@
+# ProtoPNet on Stanford Cars, DINOv2 ViT-B/14 with registers (settings of the
+# paper's runs). As cub.yaml, with three differences that follow from training
+# on the 8144 original images with online augmentation (about 22 times fewer
+# gradient steps per epoch than CUB's offline-augmented set): 50 epochs, a
+# constant joint learning rate (the step size exceeds the run length), and
+# pushes at epochs 40 and 45, after the features have converged.
+
+dataset: StanfordCars
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+  block_expansion:
+    enabled: true
+    n_splits: 3
+
+model:
+  num_prototypes: 980         # 196 classes x 5
+  prototype_dim: 128
+  prototype_activation_function: log
+  add_on_layers_type: regular
+
+data:
+  img_size: 224
+  train_dir: /path/to/stanford_cars/train
+  test_dir: /path/to/stanford_cars/test
+  train_push_dir: /path/to/stanford_cars/train
+  train_aug: random_resized_crop
+  normalization: imagenet
+  num_workers: 0
+
+train:
+  batch_size: 64
+  test_batch_size: 100
+  push_batch_size: 75
+  epochs: 50
+  num_warm_epochs: 5
+  push_start: 40
+  push_every: 5
+  last_layer_iterations: 20
+  joint_lr_step_size: 100     # larger than the run: constant learning rate
+  joint_lr_features: 1.0e-4
+  joint_lr_add_on: 3.0e-3
+  joint_lr_prototypes: 3.0e-3
+  warm_lr_add_on: 3.0e-3
+  warm_lr_prototypes: 3.0e-3
+  last_layer_lr: 1.0e-4
+  loss:
+    crs_ent: 1.0
+    clst: 0.8
+    sep: -0.08
+    l1: 1.0e-4

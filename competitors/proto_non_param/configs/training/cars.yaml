@@ -1,0 +1,35 @@
+# ProtoNonParam on Stanford Cars, DINOv2 ViT-B/14 with registers (settings of
+# the paper's runs). As cub.yaml, but Cars has no offline-augmented set: the
+# training images are augmented online, which gives about 22 times fewer
+# gradient steps per epoch, so the schedule is 1 + 49 epochs instead of 1 + 5.
+
+dataset: StanfordCars
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+  block_expansion:
+    enabled: true
+    n_splits: 1
+
+model:
+  n_prototypes: 5
+  gamma: 0.99
+  temperature: 0.2
+  sa_init: 0.5
+
+data:
+  img_size: 224
+  train_dir: /path/to/stanford_cars/train
+  test_dir: /path/to/stanford_cars/test
+  train_aug: random_resized_crop
+  normalization: imagenet
+  num_workers: 2
+
+train:
+  batch_size: 128
+  epochs: 50
+  fine_tuning_start_epoch: 1
+  backbone_lr: 1.0e-4
+  classifier_lr: 1.0e-6
+  ppd_coef: 0.8

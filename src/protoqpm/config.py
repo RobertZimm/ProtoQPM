@@ -70,6 +70,9 @@ class ModelConfig:
     feature_maps_focus: str = "above_mean_mask"
     pooling_type: str = "max"
     init_method: str = "max"
+    # prototype-free baselines (DINO-QPM, linear probe)
+    use_prototypes: bool = True
+    feature_vector: str = "patch_mean"
 
 
 @dataclass
@@ -79,11 +82,16 @@ class DenseConfig:
     start_lr: float = 1e-3
     weight_decay: float = 7e-4
     dropout: float = 0.2
+    fdl_weight: float = 0.0             # feature diversity loss (DINO-QPM)
+    l1_fm_weight: float = 0.0           # L1 on the feature maps (DINO-QPM)
+    l1_fv_weight: float = 0.0           # L1 on the feature vector (DINO-QPM)
+    l1_fv_norm_with_max: bool = False
 
 
 @dataclass
 class QPMConfig:
     """Quadratic-program selection of the BLDD layer (paper notation in brackets)."""
+    use_qpm: bool = True                # False: the run ends after the dense stage (linear probe)
     n_prototypes_selected: int = 200    # N*_prot
     n_prototypes_per_class: int = 6     # N^c_prot
     standardise: bool = True            # fixed training-set standardisation before the BLDD layer
@@ -103,6 +111,10 @@ class FinetuneConfig:
     pg_weight: float = 1.0              # λ_PG, prototype grounding loss
     pg_temperature: float = 0.3         # τ
     pg_worst_k_fraction: float = 0.1    # κ
+    fdl_weight: float = 0.0             # feature diversity loss (DINO-QPM)
+    l1_fm_weight: float = 0.0           # L1 on the feature maps (DINO-QPM)
+    l1_fv_weight: float = 0.0           # L1 on the feature vector (DINO-QPM)
+    l1_fv_norm_with_max: bool = False
 
 
 @dataclass
@@ -172,6 +184,7 @@ CHOICES: dict[tuple[str, str], tuple[str, ...]] = {
     ("model", "feature_maps_focus"): ("above_mean_mask", "center_relu", "none"),
     ("model", "pooling_type"): ("max", "avg", "smooth_max"),
     ("model", "init_method"): ("max", "avg", "close_to_avg", "soft_max", "very_soft"),
+    ("model", "feature_vector"): ("patch_mean", "global_token"),
 }
 
 

@@ -1,0 +1,53 @@
+# ProtoPNet on CUB-200-2011 (cropped), DINOv2 ViT-B/14 with registers.
+# Settings of the paper's runs. Learning rates, loss weights and the push
+# procedure are ProtoPNet's published ones; the number of prototypes (5 per
+# class) and the backbone adaptation (3 inserted blocks) follow the ProtoPNet
+# comparison of the ProtoNonParam paper. With only the inserted blocks and the
+# head trained, the model converges within the first push, so the schedule is
+# 21 epochs (pushes at epochs 10 and 20) instead of ProtoPNet's 1000.
+
+dataset: CUB2011
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+  block_expansion:
+    enabled: true
+    n_splits: 3
+
+model:
+  num_prototypes: 1000        # 200 classes x 5
+  prototype_dim: 128
+  prototype_activation_function: log
+  add_on_layers_type: regular
+
+data:
+  img_size: 224
+  train_dir: /path/to/cub200_cropped/train_cropped_augmented
+  test_dir: /path/to/cub200_cropped/test_cropped
+  train_push_dir: /path/to/cub200_cropped/train_cropped
+  train_aug: none             # the folder already holds the augmented images
+  normalization: imagenet
+  num_workers: 0
+
+train:
+  batch_size: 64
+  test_batch_size: 100
+  push_batch_size: 75
+  epochs: 21
+  num_warm_epochs: 5
+  push_start: 10
+  push_every: 10
+  last_layer_iterations: 20   # last-layer passes after each push
+  joint_lr_step_size: 5       # joint learning rates are divided by 10 every 5 epochs
+  joint_lr_features: 1.0e-4   # inserted backbone blocks
+  joint_lr_add_on: 3.0e-3
+  joint_lr_prototypes: 3.0e-3
+  warm_lr_add_on: 3.0e-3
+  warm_lr_prototypes: 3.0e-3
+  last_layer_lr: 1.0e-4
+  loss:
+    crs_ent: 1.0
+    clst: 0.8
+    sep: -0.08
+    l1: 1.0e-4

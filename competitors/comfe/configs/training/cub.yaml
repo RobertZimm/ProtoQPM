@@ -1,0 +1,47 @@
+# ComFe on CUB-200-2011 (cropped), frozen DINOv2 ViT-B/14 with registers.
+# Settings of the paper's runs: ComFe's published head configuration with 3
+# class prototypes per class, its own optimizer and augmentations (from the
+# fetched code), 10 epochs on ProtoPNet's offline-augmented training crops.
+# Validation accuracy peaks in the first epochs, so the 50 epochs ComFe uses
+# elsewhere add nothing here.
+
+dataset: CUB2011
+
+backbone:
+  arch: dinov2
+  model_type: base_reg
+
+model:
+  head:
+    n_img_prototypes: 5       # image prototypes (decoder queries) per image
+    num_classes_prototypes: 600  # class prototypes: 3 x classes
+    background_prototypes: 600   # prototypes of the background class
+    temp_pred: 0.1
+    temp_pred2: 0.02
+    temp_contrastive: 0.02
+    patches: 16               # side of the 224 px patch grid
+    background_class: true
+    use_decoder_posenc: true
+    loss_pz: true
+    loss_pyz: true
+    loss_pyp: true
+    loss_patch_consistency: true
+    loss_image_contrast: true
+    loss_class_contrast: false
+    transformer_layers: 2
+    transformer_heads: 8
+    transformer_dropout: 0.1
+    transformer_attnpdropout: 0.0
+    use_xformers: false       # PyTorch's transformer decoder
+    label_smoothing: 0.1
+    backbone_dim: 768
+    transformer_input_dim: 768
+
+data:
+  img_size: 224
+  root: /path/to/cub200_cropped   # holds train_cropped_augmented/ and test_cropped/
+  num_workers: 2
+
+train:
+  batch_size: 64
+  epochs: 10

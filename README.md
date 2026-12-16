@@ -724,7 +724,7 @@ under `baselines/`:
 
 | | |
 |---|---|
-| `baselines/dino_qpm/<backbone>/<dataset>/50_5/seed_<seed>` | the fine-tuned DINO-QPM model; with `/dense` appended, its dense model before the selection |
+| `baselines/dino_qpm/<backbone>/<dataset>/50_5/seed_<seed>` | the fine-tuned DINO-QPM model (the dense models before the selection are not on the Hub; a local one converts with `protoqpm convert`) |
 | `baselines/linear_probe/<backbone>/<dataset>/seed_<seed>` | the linear probe |
 
 with `dinov2_base_reg` as `<backbone>` and the datasets and seeds of the table

@@ -776,6 +776,13 @@ evaluation, the settings of every method and the licences of the fetched code.
   across Gurobi versions and thread counts.
 - **Tests.** `pytest` runs fast unit tests and a full tiny pipeline on synthetic
   features. The latter is skipped when no Gurobi license is available.
+- **Simulability of DINO-QPM.** DINO-QPM features pass a ReLU, so most of
+  their patch values are exactly zero. Simulability selects patches by sorting
+  these values, and the order of the training images decides between tied
+  patches, so the value depends on that order (by a few points on Stanford
+  Cars). The papers DINO-QPM values use the order of the datasets annotation
+  files; this code reads the images sorted by class folder. ProtoQPM models
+  and the linear probe have no such ties and are not affected.
 
 ## Citation
 

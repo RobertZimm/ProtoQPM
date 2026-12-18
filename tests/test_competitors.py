@@ -529,6 +529,25 @@ def test_block_expansion_keeps_the_backbone_function(vit_small):
     assert torch.allclose(tokens, public_tokens, atol=1e-4)
 
 
+@needs_upstream("protopool", "proto_non_param")
+def test_protopool_training_draws_the_plain_backbone_first(vit_small):
+    """A seed gives the head it gets when the plain backbone is constructed before the model."""
+    from competitors.proto_non_param.expanded_backbone import draw_plain_backbone_init
+    from competitors.protopool.build import build_protopool
+    from protoqpm.upstream.dinov2.models import vision_transformer as vits
+
+    def head(prepare):
+        torch.manual_seed(3)
+        prepare()
+        return build_protopool(backbone=vit_small, **SMALL_MODELS["protopool"]).state_dict()
+
+    reference = head(lambda: vits.vit_small(patch_size=14, img_size=518, num_register_tokens=4,
+                                            init_values=1e-5, block_chunks=0))
+    drawn = head(lambda: draw_plain_backbone_init(vit_small))
+    assert all(torch.equal(drawn[key], reference[key]) for key in reference)
+    assert not torch.equal(head(lambda: None)["prototype_vectors"], reference["prototype_vectors"])
+
+
 @needs_upstream("protopool")
 def test_protopool_push_and_loss(vit_small):
     from competitors.protopool.adapter import ProtoPoolAdapter

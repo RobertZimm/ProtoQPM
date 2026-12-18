@@ -39,6 +39,7 @@ train:
   push_start: 10
   push_every: 10
   last_layer_iterations: 20   # last-layer passes after each push
+  final_last_layer_iterations: 4   # passes after the last push; the paper's runs stopped 3 to 5 passes after it
   joint_lr_step_size: 5       # joint learning rates are divided by 10 every 5 epochs
   joint_lr_features: 1.0e-4   # inserted backbone blocks
   joint_lr_add_on: 3.0e-3

@@ -147,7 +147,15 @@ Notes on these settings:
   collapsed for some seeds on this backbone. The Cars runs use the original
   schedule. The training loop is written out in our wrapper, following
   ProtoPool's routine, without mixup, TensorBoard logging and the image files
-  of the push.
+  of the push. Before building the model it draws the random numbers that
+  constructing the plain backbone takes, as the paper's runs did, so that a
+  seed starts from the initial weights of the paper's run with that seed.
+- **ProtoPNet on CUB, end of the run.** After each push the last layer is
+  trained alone for 20 passes. The paper's runs stopped 3 to 5 passes after
+  the push of epoch 20, so the config ends the run 4 passes after the last
+  push (`train.final_last_layer_iterations`; without the key all 20 passes
+  run). The run takes about 21 hours on one GPU and rewrites its checkpoint
+  whenever a pushed model improves, so an interrupted run keeps its best one.
 - **ProtoPNet on CUB, batch size.** The released checkpoints of the seeds
   2847391 and 3748291 were trained with batch size 80, those of the other
   three seeds with the shipped batch size 64. All five are the model pushed at
@@ -157,8 +165,22 @@ Notes on these settings:
   ComFe and ProtoPool on Stanford Cars were trained with the ImageNet
   statistics. The evaluation configs keep this, because it is how the reported
   numbers were measured.
+- **ProtoPool on CUB is sensitive to the run.** The five seeds of the paper
+  spread from 73.6 to 76.0 %, more than for the other baselines, and the
+  evaluation of the same model changes by up to 0.3 points with the GPU type.
+  The result also depends strongly on the initial weights. Retraining with
+  this code, the shipped config and seed 2847391 reached 74.6 % when the head
+  starts from the same random draw as in the paper's run (the wrapper
+  reproduces that draw), and 66.6 % from another draw; the research code and
+  this wrapper give bitwise identical results from the same start on CPU.
+  The numbers are those of
+  our runs on DINOv2 ViT-B/14; they are not the numbers of the ProtoPool
+  publication, which we did not reproduce on this backbone. Run several seeds
+  before relying on a ProtoPool result.
 - Reruns reproduce the settings, not the exact numbers: the order of random
-  draws and library versions affect the result.
+  draws, library versions and the GPU affect the result. The ProtoPool
+  wrapper starts a seed from the initial weights of the paper's run; this has
+  not been established for the other wrappers.
 
 ## Evaluation
 

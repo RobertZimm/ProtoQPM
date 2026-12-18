@@ -61,6 +61,22 @@ def build_expanded_backbone(backbone: dict | None, n_splits: int = 1, freeze_nor
     return ExpandedDINOv2Backbone(public_state_dict(backbone))
 
 
+def draw_plain_backbone_init(backbone: dict | None) -> None:
+    """Advance the random generator the way constructing the plain DINOv2 does.
+
+    The paper's ProtoPool runs constructed the plain backbone, to read its
+    weights, before the expanded one. A training wrapper that calls this
+    between seeding and building its model starts a seed from the same initial
+    head weights, and continues with the same data order, augmentation and
+    Gumbel noise, as the paper's run with that seed.
+    """
+    args = backbone_args(backbone)
+    use_upstream("proto_non_param")
+    alias_dinov2()
+    from modeling.backbone import MODEL_DICT
+    MODEL_DICT[_UPSTREAM_NAME[args.model_type]](depth=12)
+
+
 class ExpandedBackboneForCNN(nn.Module):
     """Block-expanded backbone in the form ``BackboneAsCNN`` expects (ProtoPNet, ProtoPool)."""
 

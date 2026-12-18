@@ -41,6 +41,7 @@ from .._common.data import build_loaders
 from .._common.training_config import add_common_args, get, open_log, resolve_training_params, seed_everything
 from .._common.upstream import use_upstream
 from .build import build_protopool
+from ..proto_non_param.expanded_backbone import draw_plain_backbone_init
 from ..protopnet.build import expansion_splits
 
 DEFAULT_CONFIG = Path(__file__).parent / "configs" / "training" / "cub.yaml"
@@ -154,6 +155,7 @@ def main(argv: list[str] | None = None) -> None:
     proto_depth = get(model_cfg, "proto_depth", int)
     use_last_layer = bool(model_cfg.get("use_last_layer", True))
     activation = model_cfg.get("prototype_activation_function", "log")
+    draw_plain_backbone_init(backbone)      # a seed then starts from the initial weights of the paper's run
     net = build_protopool(backbone=backbone, num_classes=params.num_classes, num_prototypes=num_prototypes,
                           num_descriptive=num_descriptive, proto_depth=proto_depth,
                           use_last_layer=use_last_layer, prototype_activation_function=activation).to(device)

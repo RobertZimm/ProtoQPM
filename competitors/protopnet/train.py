@@ -14,10 +14,14 @@ supplies data, model and optimizers from the config:
 3. every ``train.push_every`` epochs from ``train.push_start`` on, the
    prototypes are *pushed* onto their nearest training patch, followed by
    ``train.last_layer_iterations`` passes that train the last layer alone.
+   After the last push of the run ``train.final_last_layer_iterations`` passes
+   follow instead, if that key is set; the run ends with them.
 
 Writes ``checkpoint.pth`` (the state dict with the best test accuracy among
 the pushed models), ``meta.json``, ``train.log`` and, under ``img/``, the image
-crops of the pushed prototypes. A CUDA GPU is required: the fetched training
+crops of the pushed prototypes. Checkpoint and ``meta.json`` are rewritten
+whenever a pushed model improves on the best one so far, so a run that is
+interrupted (for example by a time limit) keeps its best pushed model. A CUDA GPU is required: the fetched training
 functions call ``.cuda()`` on every batch.
 """
 from __future__ import annotations
@@ -101,6 +105,9 @@ def main(argv: list[str] | None = None) -> None:
     num_warm_epochs = get(train_cfg, "num_warm_epochs", int)
     push_start, push_every = get(train_cfg, "push_start", int), get(train_cfg, "push_every", int)
     last_layer_iterations = get(train_cfg, "last_layer_iterations", int)
+    final_iterations = train_cfg.get("final_last_layer_iterations")
+    final_iterations = last_layer_iterations if final_iterations is None else int(final_iterations)
+    push_epochs = [e for e in range(params.epochs) if e >= push_start and e % push_every == 0]
     img_dir = out_dir / "img"
     img_dir.mkdir(exist_ok=True)
 
@@ -111,11 +118,33 @@ def main(argv: list[str] | None = None) -> None:
 
     # Only a pushed model is a valid ProtoPNet (its prototypes are training
     # patches), so the checkpoint is chosen among the pushed states.
-    best = {"accuracy": -1.0, "epoch": -1, "state": None}
+    best = {"accuracy": -1.0, "epoch": -1}
 
-    def keep_if_best(accuracy: float, epoch: int) -> None:
+    def write_checkpoint(selection: str) -> None:
+        tmp = out_dir / "checkpoint.pth.tmp"
+        torch.save(clone_state(ppnet), tmp)
+        tmp.replace(out_dir / "checkpoint.pth")
+        meta = {
+            "method": "protopnet",
+            "backbone": {"arch": backbone.get("arch", "dinov2"), "model_type": backbone.get("model_type", "base_reg"),
+                         "block_expansion": {"enabled": True, "n_splits": expansion_splits(backbone)}},
+            "model": {"dataset": params.dataset, "num_classes": params.num_classes,
+                      "prototype_shape": list(prototype_shape), "img_size": params.img_size,
+                      "prototype_activation_function": activation, "add_on_layers_type": add_on_type},
+            "run": {"seed": params.seed, "epochs": params.epochs, "batch_size": params.batch_size,
+                    "num_warm_epochs": num_warm_epochs, "push_start": push_start, "push_every": push_every,
+                    "last_layer_iterations": last_layer_iterations,
+                    "final_last_layer_iterations": final_iterations,
+                    "checkpoint_selection": selection},
+        }
+        (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        log(f"saved {out_dir / 'checkpoint.pth'}: {selection}")
+
+    def keep_if_best(accuracy: float, epoch: int, stage: str) -> None:
         if accuracy > best["accuracy"]:
-            best.update(accuracy=accuracy, epoch=epoch, state=clone_state(ppnet))
+            best.update(accuracy=accuracy, epoch=epoch)
+            write_checkpoint(f"best test accuracy among the pushed models so far: push of epoch {epoch}, "
+                             f"{stage} ({accuracy:.4f})")
 
     log("start training")
     for epoch in range(params.epochs):
@@ -137,32 +166,18 @@ def main(argv: list[str] | None = None) -> None:
                 prototype_img_filename_prefix="prototype-img",
                 prototype_self_act_filename_prefix="prototype-self-act",
                 proto_bound_boxes_filename_prefix="bb", save_prototype_class_identity=True, log=log)
-            keep_if_best(tnt.test(model=parallel, dataloader=test_loader, class_specific=True, log=log), epoch)
+            keep_if_best(tnt.test(model=parallel, dataloader=test_loader, class_specific=True, log=log),
+                         epoch, "before the last-layer passes")
             tnt.last_only(model=parallel, log=log)
-            for iteration in range(last_layer_iterations):
+            is_last_push = epoch == push_epochs[-1]
+            for iteration in range(final_iterations if is_last_push else last_layer_iterations):
                 log(f"last-layer iteration: \t{iteration}")
-                keep_if_best(run_epoch(last_layer_optimizer), epoch)
+                keep_if_best(run_epoch(last_layer_optimizer), epoch, f"last-layer pass {iteration}")
+            if is_last_push:
+                break    # nothing after the last push enters the checkpoint
 
-    if best["state"] is not None:
-        torch.save(best["state"], out_dir / "checkpoint.pth")
-        selection = f"best test accuracy after the push of epoch {best['epoch']} ({best['accuracy']:.4f})"
-    else:
-        torch.save(clone_state(ppnet), out_dir / "checkpoint.pth")
-        selection = "last epoch (no push ran)"
-    log(f"saved {out_dir / 'checkpoint.pth'}: {selection}")
-
-    meta = {
-        "method": "protopnet",
-        "backbone": {"arch": backbone.get("arch", "dinov2"), "model_type": backbone.get("model_type", "base_reg"),
-                     "block_expansion": {"enabled": True, "n_splits": expansion_splits(backbone)}},
-        "model": {"dataset": params.dataset, "num_classes": params.num_classes,
-                  "prototype_shape": list(prototype_shape), "img_size": params.img_size,
-                  "prototype_activation_function": activation, "add_on_layers_type": add_on_type},
-        "run": {"seed": params.seed, "epochs": params.epochs, "batch_size": params.batch_size,
-                "num_warm_epochs": num_warm_epochs, "push_start": push_start, "push_every": push_every,
-                "checkpoint_selection": selection},
-    }
-    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    if best["epoch"] < 0:
+        write_checkpoint("last epoch (no push ran)")
     close_log()
 
 

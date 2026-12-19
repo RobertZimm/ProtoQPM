@@ -4,7 +4,7 @@
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-models-yellow.svg)](https://huggingface.co/zimmerro/ProtoQPM)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**A globally interpretable, prototype-based image classifier on top of a strictly frozen vision foundation model (DINOv2 by default).**
+**A globally interpretable, prototype-based image classifier on top of a strictly frozen vision foundation model.**
 
 Official implementation of the AAAI-27 paper *ProtoQPM: General, Backbone-Aligned
 Prototypes for Globally Interpretable Image Classification* by Robert Zimmermann,
@@ -789,14 +789,13 @@ evaluation, the settings of every method and the licences of the fetched code.
 If you use ProtoQPM in your research, please cite:
 
 ```bibtex
-@inproceedings{zimmermann2027protoqpm,
-  title     = {{ProtoQPM}: General, Backbone-Aligned Prototypes for Globally Interpretable Image Classification},
-  author    = {Zimmermann, Robert and Norrenbrock, Thomas and Rosenhahn, Bodo},
-  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
-  year      = {2027},
-  eprint    = {2612.18322},
-  archivePrefix = {arXiv},
-  url       = {https://arxiv.org/abs/2612.18322}
+@article{zimmermann2026protoqpm,
+  title   = {{ProtoQPM}: General, Backbone-Aligned Prototypes for Globally Interpretable Image Classification},
+  author  = {Zimmermann, Robert and Norrenbrock, Thomas and Rosenhahn, Bodo},
+  journal = {arXiv preprint arXiv:2612.18322},
+  year    = {2026},
+  note    = {Accepted at AAAI 2027},
+  url     = {https://arxiv.org/abs/2612.18322}
 }
 ```
 
